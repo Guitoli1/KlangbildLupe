@@ -1,0 +1,537 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+#include "ScaledEditor.h"
+
+namespace
+{
+using APF = juce::AudioParameterFloat;
+using Attr = juce::AudioParameterFloatAttributes;
+
+juce::String u (const char* s) { return juce::String::fromUTF8 (s); }
+juce::String num (double v, int d) { return juce::String (v, d).replaceCharacter ('.', ','); }
+float parse (const juce::String& s) { return s.replaceCharacter (',', '.').getFloatValue(); }
+Attr text (std::function<juce::String (float)> f)
+{
+    return Attr().withStringFromValueFunction ([f] (float v, int) { return f (v); })
+                 .withValueFromStringFunction ([] (const juce::String& s) { return parse (s) * (s.containsIgnoreCase ("k") ? 1000.0f : 1.0f); });
+}
+Attr dbAttr() { return text ([] (float v) { return (v > 0.0f ? "+" : "") + num (v, 1) + " dB"; }); }
+Attr hzAttr() { return text ([] (float v) { return v >= 1000.0f ? num (v / 1000.0f, v >= 10000.0f ? 1 : 2) + " kHz" : juce::String (juce::roundToInt (v)) + " Hz"; }); }
+juce::NormalisableRange<float> logRange (float lo, float hi)
+{
+    return { lo, hi,
+             [] (float a, float b, float n) { return a * std::pow (b / a, n); },
+             [] (float a, float b, float v) { return std::log (v / a) / std::log (b / a); },
+             [] (float a, float b, float v) { return juce::jlimit (a, b, v); } };
+}
+constexpr float gateOff = -90.0f, targetLufs = -18.0f;
+
+juce::String pack (const irtools::Curve& c) { return juce::MemoryBlock (c.data(), sizeof (float) * c.size()).toBase64Encoding(); }
+bool unpack (const juce::String& s, irtools::Curve& c)
+{
+    juce::MemoryBlock mb;
+    if (s.isEmpty() || ! mb.fromBase64Encoding (s) || mb.getSize() != sizeof (float) * c.size()) return false;
+    irtools::Curve r;
+    std::memcpy (r.data(), mb.getData(), mb.getSize());
+    for (float v : r) if (! std::isfinite (v)) return false;
+    c = r;
+    return true;
+}
+}
+
+juce::AudioProcessorValueTreeState::ParameterLayout LupeAudioProcessor::createLayout()
+{
+    juce::AudioProcessorValueTreeState::ParameterLayout l;
+    auto add = [&l] (const juce::String& id, const juce::String& name, juce::NormalisableRange<float> r, float def, Attr a)
+    { l.add (std::make_unique<APF> (juce::ParameterID { id, 1 }, name, r, def, a)); };
+    add ("in", "Eingang", { -20.0f, 20.0f, 0.01f }, 0.0f, dbAttr());
+    add ("gate", "Noise Gate", { gateOff, -30.0f, 0.1f }, gateOff,
+         Attr().withStringFromValueFunction ([] (float v, int) { return v <= gateOff + 0.05f ? juce::String ("Aus") : juce::String (v, 0) + " dB"; })
+               .withValueFromStringFunction ([] (const juce::String& s) { return s.trim().startsWithIgnoreCase ("aus") ? gateOff : parse (s); }));
+    add ("match", "Angleichen", { 0.0f, 100.0f, 0.1f }, 35.0f, text ([] (float v) { return juce::String (juce::roundToInt (v)) + " %"; }));
+    add ("lowcut", "Low Cut", logRange (20.0f, 400.0f), 20.0f, hzAttr());
+    add ("highcut", "High Cut", logRange (2000.0f, 20000.0f), 20000.0f, hzAttr());
+    add ("out", "Ausgang", { -24.0f, 12.0f, 0.01f }, 0.0f, dbAttr());
+    return l;
+}
+
+LupeAudioProcessor::LupeAudioProcessor()
+    : AudioProcessor (BusesProperties().withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
+                                       .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts (*this, nullptr, "KlangbildLupe", createLayout())
+{
+    pIn = apvts.getRawParameterValue ("in"); pGate = apvts.getRawParameterValue ("gate"); pMatch = apvts.getRawParameterValue ("match");
+    pLow = apvts.getRawParameterValue ("lowcut"); pHigh = apvts.getRawParameterValue ("highcut"); pOut = apvts.getRawParameterValue ("out");
+}
+
+LupeAudioProcessor::~LupeAudioProcessor() { finder.stop(); }
+
+bool LupeAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+{
+    const auto in = layouts.getMainInputChannelSet(), out = layouts.getMainOutputChannelSet();
+    const auto mono = juce::AudioChannelSet::mono(), stereo = juce::AudioChannelSet::stereo();
+    return (in == mono || in == stereo) && (out == mono || out == stereo) && in.size() <= out.size();
+}
+
+//==============================================================================
+// Lautheit (K-bewertet) aus dem Leistungsspektrum, dahinter noch die Box
+float LupeAudioProcessor::loudness (const irtools::Curve& level, const irtools::Buf* ir)
+{
+    irtools::Curve h {};
+    if (ir != nullptr)
+    {
+        constexpr int order = 13, n = 1 << order;
+        juce::dsp::FFT fft (order);
+        std::vector<float> d ((size_t) n * 2, 0.0f);
+        std::copy_n (ir->begin(), juce::jmin ((int) ir->size(), n), d.begin());
+        fft.performFrequencyOnlyForwardTransform (d.data(), true);
+        for (int i = 0; i < irtools::numPoints; ++i)
+        {
+            const double f = irtools::pointFreq (i), half = std::pow (2.0, 1.0 / 12.0);
+            const int a = juce::jlimit (0, n / 2, (int) std::floor (f / half * n / lupe::rate)), b = juce::jlimit (a, n / 2, (int) std::ceil (f * half * n / lupe::rate));
+            double s = 0;
+            for (int k = a; k <= b; ++k) s += (double) d[(size_t) k] * d[(size_t) k];
+            h[(size_t) i] = (float) (10.0 * std::log10 (s / (b - a + 1) + 1.0e-12));
+        }
+    }
+    double e = 0;
+    for (int i = 0; i < irtools::numPoints; ++i)
+    {
+        const double f = irtools::pointFreq (i), r = f / 38.0, x = f / 1680.0;
+        const double k = 10.0 * std::log10 (r * r * r * r / ((1.0 + r * r) * (1.0 + r * r))) + 4.0 * x * x / (1.0 + x * x);      // Hochpass und Höhenanhebung nach BS.1770, angenähert
+        e += std::pow (10.0, (level[(size_t) i] + h[(size_t) i] + k) / 10.0);
+    }
+    return (float) (10.0 * std::log10 (e * std::log (1000.0) / (irtools::numPoints - 1) + 1.0e-12) - 0.691 + 3.01);
+}
+
+//==============================================================================
+bool LupeAudioProcessor::openRecording (const juce::File& f, juce::String& error)
+{
+    lupe::Recording r;
+    if (! r.open (f, error)) return false;
+    ref.recording = std::move (r);
+    ref.length = juce::jmin (8.0, ref.recording.seconds);
+    ref.start = ref.recording.findStart (ref.length);
+    ref.source = lupe::whole;
+    ref.wanted = -1;
+    readReference();
+    return true;
+}
+
+void LupeAudioProcessor::setExcerpt (double start, double length, lupe::Source s)
+{
+    const double all = ref.recording.seconds;
+    ref.length = juce::jlimit (juce::jmin (2.0, all), juce::jmin (20.0, all), length);
+    ref.start = juce::jlimit (0.0, juce::jmax (0.0, all - ref.length), start);
+    ref.source = s;
+    readReference();
+}
+
+void LupeAudioProcessor::readReference()
+{
+    ref.print = {};
+    juce::AudioBuffer<float> b;
+    if (ref.recording.isOpen() && lupe::Recording::readExcerpt (ref.recording.file, ref.start, ref.length, ref.source, lupe::rate, b))
+    {
+        for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, 0.5f * (b.getSample (0, i) + b.getSample (1, i)));
+        ref.print = lupe::makePrint (b.getReadPointer (0), b.getNumSamples());
+        if (ref.print.ok) ref.estimated = lupe::estimateGain (ref.print);
+    }
+    refStale = true;
+    if (hearing.load()) loadReferenceAudio();
+    if (choice.loaded && ref.print.ok) { choice.eq = lupe::Finder::missing (ref.print.shape(), choice.s.shape()); updateMatch(); }
+    changed();
+}
+
+juce::String LupeAudioProcessor::startSearch()
+{
+    if (! ref.print.ok) return ref.recording.isOpen() ? u ("In diesem Ausschnitt ist zu wenig zu hören") : u ("Erst eine Aufnahme laden");
+    lupe::Finder::Job j;
+    kompass::hidden().reload(); IrLibrary::hidden().reload();
+    for (auto& e : amps.snapshot()) if (e->measured && ! e->broken && ! gainrun::isSeriesFile (e->file) && ! kompass::hidden().has (e->file)) j.amps.push_back (e);
+    for (auto& e : boxes.snapshot()) if (e->stations == 0 && ! IrLibrary::hidden().has (e->file)) j.boxes.push_back (e);
+    if (j.amps.empty()) return amps.isScanning() ? u ("Deine Amps werden noch gemessen, einen Moment bitte") : u ("Wähle erst den Ordner mit deinen Amp-Profilen");
+    if (j.boxes.empty()) return boxes.isScanning() ? u ("Deine Boxen werden noch gelesen, einen Moment bitte") : u ("Wähle erst den Ordner mit deinen Boxen-IRs");
+
+    j.print = ref.print; j.gain = ref.gain();
+    finder.start (std::move (j));
+    return {};
+}
+
+//==============================================================================
+bool LupeAudioProcessor::choose (const lupe::Suggestion& s)
+{
+    juce::String error;
+    auto fresh = NamSlot::load (s.amp, sr, maxBlock, error);
+    irtools::Buf ir; double r = lupe::rate;
+    if (fresh == nullptr) error = "Nicht lesbar: " + s.amp.getFileName();
+    else if (s.box != juce::File() && ! IrLibrary::read (s.box, ir, r)) { error = "Nicht lesbar: " + s.box.getFileName(); fresh = nullptr; }
+    if (fresh == nullptr) { choice.error = error; changed(); return false; }
+
+    boxIr = irtools::resample (ir, r / lupe::rate);
+    choice.loaded = true; choice.s = s; choice.error = {};
+    choice.heard = withOwnPlaying (s);
+    if (ref.print.ok) choice.eq = lupe::Finder::missing (ref.print.shape(), s.shape());
+    updateMatch();
+    {
+        const juce::SpinLock::ScopedLockType sl (ampLock);
+        std::swap (amp, fresh);
+    }
+    swapFade.changed();
+    active = true;
+    if (amp->getLatency() != getLatencySamples()) setLatencySamples (amp->getLatency());
+    kompass::rememberAmp (s.amp);
+    changed();
+    return true;
+}
+
+// „Gleich laut“ heißt: bei deinem Spiel. Dafür hört der Amp deine letzten Takte kurz an
+irtools::Curve LupeAudioProcessor::withOwnPlaying (const lupe::Suggestion& s) const
+{
+    const auto p = recorder.latest();
+    if (p.getNumSamples() == 0) return s.level;
+    const int n = juce::jmin (p.getNumSamples(), (int) (4.0 * sr));
+    std::vector<float> x (p.getReadPointer (0) + p.getNumSamples() - n, p.getReadPointer (0) + p.getNumSamples());
+    const float g = juce::Decibels::decibelsToGain (pIn->load());
+    for (float& v : x) v *= g;
+    irtools::Curve c {};
+    return lupe::Finder::play (s.amp, irtools::resample (x, sr / lupe::rate), c, {}) ? c : s.level;
+}
+
+mic::Series LupeAudioProcessor::series() const
+{
+    mic::Series m;
+    m.stations.push_back (mic::makeStation ("Box", boxIr.empty() ? irtools::Buf { 1.0f } : boxIr, mic::rate));
+    // dieselbe Box mit der Angleichung obendrauf
+    const juce::dsp::FFT fft (mic::order);
+    auto l = mic::logSpectrum (m.stations[0].ir, fft);
+    for (int i = 0; i < mic::fftSize; ++i)
+    {
+        const double f = juce::jmax (1.0, (double) juce::jmin (i, mic::fftSize - i) * mic::rate / mic::fftSize);
+        const double x = juce::jlimit (0.0, (double) irtools::numPoints - 1.001, std::log (f / 20.0) / std::log (1000.0) * (irtools::numPoints - 1));
+        const size_t k = (size_t) x;
+        l[(size_t) i] += (choice.eq[k] + (float) (x - (double) k) * (choice.eq[k + 1] - choice.eq[k])) * 0.115129f;
+    }
+    m.stations.push_back ({ "Angeglichen", mic::fromLogSpectrum (l, fft) });
+    return m;
+}
+
+void LupeAudioProcessor::updateMatch()
+{
+    if (! choice.loaded) return;
+    const auto m = series();
+    gain0 = juce::Decibels::decibelsToGain (juce::jlimit (-40.0f, 40.0f, targetLufs - loudness (choice.heard, &m.stations[0].ir)));
+    gain1 = juce::Decibels::decibelsToGain (juce::jlimit (-40.0f, 40.0f, targetLufs - loudness (choice.heard, &m.stations[1].ir)));
+    fir.set (m.grid(), sr);
+}
+
+juce::String LupeAudioProcessor::save (const juce::String& name, juce::String& error)
+{
+    if (! choice.loaded) { error = u ("Erst einen Vorschlag anklicken"); return {}; }
+    const auto clean = juce::File::createLegalFileName (name.trim());
+    if (clean.isEmpty()) { error = "Der Name fehlt"; return {}; }
+
+    // 1. Box samt Angleichung als IR
+    const auto g = series().grid();
+    const float x = value ("match") * 0.01f * (float) (g.size() - 1);
+    const size_t i = juce::jmin (g.size() - 1, (size_t) x), k = juce::jmin (g.size() - 1, i + 1);
+    auto ir = g[i];
+    for (size_t j = 0; j < ir.size(); ++j) ir[j] += (x - (float) i) * (g[k][j] - ir[j]);
+    float top = 1.0e-9f;
+    for (float v : ir) top = juce::jmax (top, std::abs (v));
+    juce::AudioBuffer<float> b (1, (int) ir.size());
+    for (int j = 0; j < b.getNumSamples(); ++j) b.setSample (0, j, ir[(size_t) j] * 0.9f / top);
+    const auto root = boxes.getRoot().isDirectory() ? boxes.getRoot() : juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+    const auto wav = root.getChildFile ("Klangbild Lupe").getChildFile (clean + ".wav");
+    if (! wav.getParentDirectory().createDirectory()) { error = "Ordner nicht beschreibbar: " + wav.getParentDirectory().getFullPathName(); return {}; }
+    {
+        const juce::TemporaryFile tmp (wav);
+        bool ok = false;
+        if (auto os = tmp.getFile().createOutputStream())
+        {
+            juce::WavAudioFormat fmt;
+            if (std::unique_ptr<juce::AudioFormatWriter> w (fmt.createWriterFor (os.get(), mic::rate, 1, 24, {}, 0)); w != nullptr)
+            {
+                os.release();
+                ok = w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            }
+        }
+        if (! ok || ! tmp.overwriteTargetFileWithTemporary()) { error = "Sichern fehlgeschlagen: " + wav.getFileName(); return {}; }
+    }
+
+    // 2. Presets für Klangbild Duo und Box, auch als Module im Kanalzug
+    auto preset = [&] (const char* device, const juce::File& path, std::initializer_list<std::pair<const char*, float>> values)
+    {
+        juce::ValueTree t (juce::String ("Klangbild") + device);
+        for (auto& [id, v] : values)
+        {
+            juce::ValueTree p ("PARAM");
+            p.setProperty ("id", id, nullptr); p.setProperty ("value", v, nullptr);
+            t.appendChild (p, nullptr);
+        }
+        t.setProperty ("pathA", path.getFullPathName(), nullptr);
+        t.setProperty ("pathB", juce::String(), nullptr);
+        juce::MemoryBlock mb;
+        if (auto xml = t.createXml()) copyXmlToBinary (*xml, mb);
+        const auto dir = kb::PresetBar::rootFolder().getChildFile (device);
+        return dir.createDirectory().wasOk() && dir.getChildFile (clean + ".kbpreset").replaceWithData (mb.getData(), mb.getSize());
+    };
+    const bool ok = preset ("Duo", choice.s.amp, { { "blend", 0.0f }, { "in", value ("in") }, { "gate", value ("gate") } })
+                 && preset ("Box", wav, { { "blend", 0.0f }, { "lowcut", value ("lowcut") }, { "highcut", value ("highcut") } });
+    if (! ok) { error = "Die Box ist gesichert, aber die Presets nicht"; return {}; }
+    if (boxes.getRoot().isDirectory()) boxes.scan (boxes.getRoot());
+    return clean;
+}
+
+//==============================================================================
+void LupeAudioProcessor::setLoop (bool on)
+{
+    if (on == looping.load()) return;
+    if (on)
+    {
+        auto p = recorder.latest();
+        ownLoop = p.getNumSamples() > 0;
+        if (! ownLoop) p = live::testGuitar (sr);
+        std::vector<float> fresh (p.getReadPointer (0), p.getReadPointer (0) + p.getNumSamples());
+        const int f = juce::jmin ((int) (0.01 * sr), (int) fresh.size() / 2);
+        for (int i = 0; i < f; ++i) { const float g = (float) i / (float) f; fresh[(size_t) i] *= g; fresh[fresh.size() - 1 - (size_t) i] *= g; }
+        const juce::SpinLock::ScopedLockType spin (loopLock);
+        loop.swap (fresh); loopPos = 0;
+    }
+    looping = on;
+    changed();
+}
+
+void LupeAudioProcessor::loadReferenceAudio()
+{
+    juce::AudioBuffer<float> b;
+    if (ref.recording.isOpen() && lupe::Recording::readExcerpt (ref.recording.file, ref.start, ref.length, ref.source, sr, b))
+    {
+        b.applyGain (juce::Decibels::decibelsToGain (juce::jlimit (-40.0f, 40.0f, targetLufs - loudness (ref.print.level, nullptr))));
+        const int f = juce::jmin ((int) (0.02 * sr), b.getNumSamples() / 2);
+        b.applyGainRamp (0, f, 0.0f, 1.0f); b.applyGainRamp (b.getNumSamples() - f, f, 1.0f, 0.0f);
+    }
+    else b.setSize (2, 0);
+    const juce::SpinLock::ScopedLockType spin (loopLock);
+    std::swap (refAudio, b); refPos = 0;
+    refStale = false;
+}
+
+void LupeAudioProcessor::hearReference (bool on)
+{
+    if (on && ! ref.print.ok) on = false;
+    if (on && refStale) loadReferenceAudio();
+    hearing = on;
+    changed();
+}
+
+//==============================================================================
+void LupeAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
+{
+    const bool rateChanged = std::abs (sampleRate - sr) > 0.5;
+    sr = sampleRate;
+    maxBlock = juce::jmax (32, samplesPerBlock);
+    if (rateChanged) { looping = false; hearing = false; refStale = true; changed(); }
+    inD.assign ((size_t) maxBlock, 0.0); outD.assign ((size_t) maxBlock, 0.0); work.assign ((size_t) maxBlock, 0.0f);
+    {
+        const juce::SpinLock::ScopedLockType sl (ampLock);
+        if (amp != nullptr) amp->prepare (sr, maxBlock);
+    }
+    const int lat = amp != nullptr ? amp->getLatency() : 0;
+    if (lat != getLatencySamples()) setLatencySamples (lat);
+    fir.prepare (sr);
+    updateMatch();
+    swapFade.prepare (sr);
+    auto init = [this] (juce::SmoothedValue<float>& s, float v, double t = 0.02) { s.reset (sr, t); s.setCurrentAndTargetValue (v); };
+    init (smIn, juce::Decibels::decibelsToGain (value ("in")));
+    init (smOut, juce::Decibels::decibelsToGain (value ("out")));
+    init (smLoop, looping.load() ? 1.0f : 0.0f);
+    init (smRef, hearing.load() ? 1.0f : 0.0f);
+    const float m = value ("match") * 0.01f;
+    init (smNorm, active ? gain0 * std::pow (gain1 / gain0, m) : 1.0f, 0.04);
+    for (auto& s : cutState) s.reset();
+    cutNow = { -1, -1 };
+    recorder.prepare (sr);
+    gateEnv = 0; gateGain = 1; gateHold = 0; gateIsOpen = true;
+    vuCoef = (float) (1.0 - std::exp (-1.0 / (0.01 * sr)));
+    vuStateL = vuStateR = 0;
+}
+
+void LupeAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+{
+    juce::ScopedNoDenormals noDenormals;
+    const int inCh = getTotalNumInputChannels(), outCh = getTotalNumOutputChannels(), total = buffer.getNumSamples();
+    if (inCh == 0 || outCh == 0 || total == 0) return;
+    float* L = buffer.getWritePointer (0);
+    float* R = outCh > 1 ? buffer.getWritePointer (1) : nullptr;
+    const float* inR = inCh > 1 ? buffer.getReadPointer (1) : nullptr;
+    const bool loopOn = looping.load(), refOn = hearing.load(), on = active.load();
+    if (! loopOn && ! refOn) recorder.feed (L, inR != nullptr ? inR : L, total);
+
+    const float match = pMatch->load() * 0.01f, g0 = gain0.load(), g1 = gain1.load();
+    smIn.setTargetValue (juce::Decibels::decibelsToGain (pIn->load()));
+    smOut.setTargetValue (juce::Decibels::decibelsToGain (pOut->load()));
+    smLoop.setTargetValue (loopOn ? 1.0f : 0.0f);
+    smRef.setTargetValue (refOn ? 1.0f : 0.0f);
+    smNorm.setTargetValue (on ? g0 * std::pow (g1 / g0, match) : 1.0f);
+    const float gateDb = pGate->load(), gateThr = juce::Decibels::decibelsToGain (gateDb);
+    const bool gateOn = gateDb > gateOff + 0.05f;
+    const float gateRel = std::exp (-1.0f / (0.05f * (float) sr)), gainAtt = 1.0f - std::exp (-1.0f / (0.001f * (float) sr)), gainRel = 1.0f - std::exp (-1.0f / (0.08f * (float) sr));
+
+    bool locked = ampLock.tryEnter();                // wird nur zum Zeigertausch gehalten
+    for (int i = 0; i < 2000 && ! locked; ++i) locked = ampLock.tryEnter();
+    const juce::ScopeGuard unlock { [&] { if (locked) ampLock.exit(); } };
+    NamSlot* nam = locked ? amp.get() : nullptr;
+    if (swapFade.begin()) smNorm.setCurrentAndTargetValue (smNorm.getTargetValue());
+    const juce::SpinLock::ScopedTryLockType ll (loopLock);
+
+    float peakL = 0, peakR = 0;
+    for (int pos = 0; pos < total;)
+    {
+        const int n = juce::jmin (maxBlock, total - pos, 256);
+        for (int i = 0; i < n; ++i)
+        {
+            float x = inR != nullptr ? 0.5f * (L[pos + i] + inR[pos + i]) : L[pos + i];
+            if (const float lp = smLoop.getNextValue(); lp > 0.0f)
+            {
+                float y = 0;
+                if (ll.isLocked() && ! loop.empty()) { y = loop[loopPos]; if (++loopPos >= loop.size()) loopPos = 0; }
+                x += lp * (y - x);
+            }
+            inD[(size_t) i] = (double) (x * smIn.getNextValue());
+        }
+        if (nam != nullptr) nam->process (inD.data(), outD.data(), n); else std::copy_n (inD.begin(), n, outD.begin());
+        for (int i = 0; i < n; ++i) work[(size_t) i] = swapFade.process ((float) outD[(size_t) i] * smNorm.getNextValue());
+        if (on) fir.process (work.data(), n, match);
+
+        // Low und High Cut gleiten je Abschnitt
+        const float k = 1.0f - std::exp (-(float) n / (0.02f * (float) sr));
+        for (size_t c = 0; c < 2; ++c)
+        {
+            const float want = (c == 0 ? pLow : pHigh)->load();
+            const float before = cutNow[c];
+            cutNow[c] = before < 0 ? want : before * std::pow (want / before, k);
+            if (std::abs (cutNow[c] - want) < 0.001f * want) cutNow[c] = want;
+            const bool act = c == 0 ? cutNow[c] > 20.5f : cutNow[c] < 19900.0f;
+            if (! act) { cutState[c].reset(); continue; }
+            if (! juce::exactlyEqual (before, cutNow[c])) cutCoeffs[c] = c == 0 ? eq::makeHighPass (sr, cutNow[c], 0.7071) : eq::makeLowPass (sr, juce::jmin ((double) cutNow[c], sr * 0.45), 0.7071);
+            for (int i = 0; i < n; ++i) work[(size_t) i] = (float) cutState[c].process (cutCoeffs[c], work[(size_t) i]);
+        }
+
+        for (int i = 0; i < n; ++i)
+        {
+            float g = 1.0f;
+            if (gateOn)
+            {
+                gateEnv = juce::jmax ((float) std::abs (inD[(size_t) i]), gateEnv * gateRel);
+                if (gateEnv > gateThr) { gateIsOpen = true; gateHold = (int) (0.05 * sr); }
+                else if (gateEnv < gateThr * 0.5f && --gateHold <= 0) gateIsOpen = false;
+                const float t = gateIsOpen ? 1.0f : 0.0f;
+                gateGain += (t - gateGain) * (t > gateGain ? gainAtt : gainRel);
+                g = gateGain;
+            }
+            float l = work[(size_t) i] * g, r = l;
+            if (const float rp = smRef.getNextValue(); rp > 0.0f)
+            {
+                float a = 0, b = 0;
+                if (ll.isLocked() && refAudio.getNumSamples() > 0)
+                {
+                    a = refAudio.getSample (0, refPos); b = refAudio.getSample (1, refPos);
+                    if (++refPos >= refAudio.getNumSamples()) refPos = 0;
+                }
+                l += rp * (a - l); r += rp * (b - r);
+            }
+            const float o = smOut.getNextValue();
+            l *= o; r *= o;
+            if (R == nullptr) l = r = 0.5f * (l + r);
+            L[pos + i] = l;
+            if (R != nullptr) R[pos + i] = r;
+            vuStateL += (std::abs (l) - vuStateL) * vuCoef;
+            vuStateR += (std::abs (r) - vuStateR) * vuCoef;
+            peakL = juce::jmax (peakL, std::abs (l)); peakR = juce::jmax (peakR, std::abs (r));
+        }
+        pos += n;
+    }
+    if (ll.isLocked() && refAudio.getNumSamples() > 0) refPosition = (float) refPos / (float) refAudio.getNumSamples();
+    vuL = vuStateL; vuR = vuStateR;
+    meterL = juce::jmax (peakL, meterL.load());
+    meterR = juce::jmax (peakR, meterR.load());
+    gateOpen = ! gateOn || gateIsOpen;
+}
+
+//==============================================================================
+void LupeAudioProcessor::getStateInformation (juce::MemoryBlock& dest)
+{
+    auto t = apvts.copyState();
+    t.setProperty ("vorbild", ref.recording.file.getFullPathName(), nullptr);
+    t.setProperty ("start", ref.start, nullptr); t.setProperty ("laenge", ref.length, nullptr);
+    t.setProperty ("quelle", (int) ref.source, nullptr); t.setProperty ("zerre", ref.wanted, nullptr);
+    t.setProperty ("amp", choice.s.amp.getFullPathName(), nullptr);
+    t.setProperty ("box", choice.s.box.getFullPathName(), nullptr);
+    if (choice.s.amp != juce::File())
+    {
+        t.setProperty ("angleichung", pack (choice.eq), nullptr);
+        t.setProperty ("ampPegel", pack (choice.s.level), nullptr);
+        t.setProperty ("gehoert", pack (choice.heard), nullptr);
+        t.setProperty ("boxKurve", pack (choice.s.boxCurve), nullptr);
+        t.setProperty ("treffer", choice.s.total, nullptr);
+        t.setProperty ("ampZerre", choice.s.gain, nullptr);
+    }
+    if (auto xml = t.createXml()) copyXmlToBinary (*xml, dest);
+}
+
+void LupeAudioProcessor::setStateInformation (const void* data, int size)
+{
+    auto xml = getXmlFromBinary (data, size);
+    if (xml == nullptr || ! xml->hasTagName (apvts.state.getType())) return;
+    const auto t = juce::ValueTree::fromXml (*xml);
+    apvts.replaceState (t);
+
+    finder.stop();
+    hearing = false;
+    ref = {};
+    juce::String error;
+    if (const juce::File f (t.getProperty ("vorbild").toString()); t.getProperty ("vorbild").toString().isNotEmpty() && f.existsAsFile())
+        ref.recording.open (f, error);
+    if (ref.recording.isOpen())
+    {
+        ref.wanted = juce::jlimit (-1.0f, 100.0f, (float) t.getProperty ("zerre", -1.0f));
+        const double all = ref.recording.seconds, len = t.getProperty ("laenge", 8.0), start = t.getProperty ("start", 0.0);
+        ref.length = std::isfinite (len) ? juce::jlimit (juce::jmin (2.0, all), juce::jmin (20.0, all), len) : juce::jmin (8.0, all);
+        ref.start = std::isfinite (start) ? juce::jlimit (0.0, juce::jmax (0.0, all - ref.length), start) : 0.0;
+        ref.source = (lupe::Source) juce::jlimit (0, (int) lupe::numSources - 1, (int) t.getProperty ("quelle", 0));
+    }
+    choice = {};
+    readReference();
+
+    lupe::Suggestion s;
+    s.amp = juce::File (t.getProperty ("amp").toString());
+    if (t.getProperty ("amp").toString().isNotEmpty())
+    {
+        if (const auto b = t.getProperty ("box").toString(); b.isNotEmpty()) { s.box = juce::File (b); s.boxName = s.box.getFileNameWithoutExtension(); }
+        s.ampName = s.amp.getFileNameWithoutExtension();
+        s.total = s.tone = t.getProperty ("treffer", 0.0f); s.gain = t.getProperty ("ampZerre", 0.0f);
+        s.ampInfo = juce::String (kompass::gainName (s.gain));
+        unpack (t.getProperty ("ampPegel").toString(), s.level);
+        unpack (t.getProperty ("boxKurve").toString(), s.boxCurve);
+        if (choose (s))
+        {
+            unpack (t.getProperty ("angleichung").toString(), choice.eq);
+            unpack (t.getProperty ("gehoert").toString(), choice.heard);
+            updateMatch();
+        }
+        else choice.s = s;                           // Namen zeigen, auch wenn eine Datei gerade fehlt
+    }
+    else
+    {
+        std::unique_ptr<NamSlot> old;
+        { const juce::SpinLock::ScopedLockType sl (ampLock); std::swap (amp, old); }
+        active = false;
+        swapFade.changed();
+        setLatencySamples (0);
+    }
+    changed();
+}
+
+juce::AudioProcessorEditor* LupeAudioProcessor::createEditor() { return new kb::ScaledEditor (*this, new LupeAudioProcessorEditor (*this)); }
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new LupeAudioProcessor(); }
