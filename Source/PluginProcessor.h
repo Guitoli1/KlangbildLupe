@@ -8,6 +8,7 @@
 #include "Riff.h"
 #include "RoomEar.h"
 #include "RoomFx.h"
+#include "Practice.h"
 
 class LupeAudioProcessor : public juce::AudioProcessor
 {
@@ -104,7 +105,22 @@ public:
     bool isLooping() const { return looping.load(); }
     bool loopIsOwnPlaying() const { return ownLoop; }
     void hearReference (bool on);                    // Vorbild in Schleife statt der Gitarre, gleich laut
-    bool isHearingReference() const { return hearing.load(); }
+    bool isHearingReference() const { return hearing.load() && ! practising.load(); }
+
+    // Üben: das Vorbild langsamer in Schleife, dazu das eigene Spiel
+    void setPractice (bool on);
+    bool isPractising() const { return practising.load(); }
+    bool isPreparingPractice() const { return practice.isBusy(); }
+    void setPracticeSpeed (int percent);             // 40 … 100
+    int getPracticeSpeed() const { return practiceSpeed; }
+    void setPracticeLevel (float l) { practiceLevel = juce::jlimit (0.0f, 1.0f, l); }
+    float getPracticeLevel() const { return practiceLevel.load(); }
+    void setPracticeFaster (bool on) { practiceFaster = on; refWraps = 0; }
+    bool isPracticeFaster() const { return practiceFaster; }
+    void practiceTick();                             // regelmäßig von der Oberfläche
+    bool hearing0() const { return hearing.load(); } // für Tests
+    double refSeconds() const { const juce::SpinLock::ScopedLockType sl (loopLock); return refAudio.getNumSamples() / sr; }
+    static constexpr int roundsPerSpeed = 2;
 
     float value (const juce::String& id) const { return apvts.getRawParameterValue (id)->load(); }
     std::atomic<int> version { 0 };                  // ändert sich mit Vorbild oder Vorschlag
@@ -153,13 +169,23 @@ private:
     std::atomic<float> gain0 { 1.0f }, gain1 { 1.0f };                   // Ausgleich auf −18 LUFS ohne und mit Angleichung
 
     live::PhraseRecorder recorder;
-    juce::SpinLock loopLock;
+    mutable juce::SpinLock loopLock;
     std::vector<float> loop;
     size_t loopPos = 0;
     std::atomic<bool> looping { false }, hearing { false };
     bool ownLoop = false;
     juce::AudioBuffer<float> refAudio;               // geschützt durch loopLock
     int refPos = 0;
+    lupe::Practice practice;
+    lupe::Practice::Excerpt practiceExcerpt() const;
+    std::atomic<bool> practising { false };
+    std::atomic<float> practiceLevel { 0.8f };
+    std::atomic<int> refWraps { 0 };
+    int practiceSpeed = 70, practiceOrdered = 0;     // Prozent; bestellt = noch unterwegs für die nächste Runde
+    bool practiceFaster = false, practiceArrived = false;
+    juce::AudioBuffer<float> refNext;                // geschützt durch loopLock: löst refAudio ab
+    std::atomic<int> refSwap { 0 };                  // 1 = gleich (kurz ausblenden), 2 = am Ende der Runde
+    juce::SmoothedValue<float> smKeep, smRefLevel, smRefFade;
 
     std::array<eq::BiquadState, 2> cutState;
     std::array<eq::Coeffs, 2> cutCoeffs;

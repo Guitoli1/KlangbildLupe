@@ -72,7 +72,7 @@ LupeAudioProcessor::LupeAudioProcessor()
     pHallTime = apvts.getRawParameterValue ("halltime"); pHallMix = apvts.getRawParameterValue ("hallmix");
 }
 
-LupeAudioProcessor::~LupeAudioProcessor() { finder.stop(); }
+LupeAudioProcessor::~LupeAudioProcessor() { finder.stop(); practice.cancel(); }
 
 bool LupeAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
@@ -165,7 +165,8 @@ void LupeAudioProcessor::readReference()
     }
     riff.match = lupe::sameNotes (riff.notes, ref.notes);
     refStale = true;
-    if (hearing.load()) loadReferenceAudio();
+    if (practising.load()) { if (ref.print.ok) { practiceOrdered = 0; practice.request (practiceExcerpt(), practiceSpeed); } else setPractice (false); }
+    else if (hearing.load()) loadReferenceAudio();
     compare();
     changed();
 }
@@ -466,12 +467,76 @@ void LupeAudioProcessor::loadReferenceAudio()
     }
     else b.setSize (2, 0);
     const juce::SpinLock::ScopedLockType spin (loopLock);
-    std::swap (refAudio, b); refPos = 0;
+    std::swap (refAudio, b); refPos = 0; refSwap = 0;
     refStale = false;
+}
+
+//==============================================================================
+lupe::Practice::Excerpt LupeAudioProcessor::practiceExcerpt() const
+{
+    lupe::Practice::Excerpt e;
+    e.file = ref.recording.file; e.start = ref.start; e.length = ref.length; e.source = ref.source; e.rate = sr;
+    e.gain = juce::Decibels::decibelsToGain (juce::jlimit (-40.0f, 40.0f, targetLufs - loudness (ref.print.level, nullptr)));
+    return e;
+}
+
+void LupeAudioProcessor::setPractice (bool on)
+{
+    if (on && ! ref.print.ok) on = false;
+    if (on == practising.load()) return;
+    if (on)
+    {
+        looping = false;                             // jetzt spielst du selbst
+        hearing = false;                             // erst zu hören, wenn das neue Tempo gerechnet ist
+        practising = true; practiceOrdered = 0; refWraps = 0;
+        practice.request (practiceExcerpt(), practiceSpeed);
+    }
+    else
+    {
+        practice.cancel();
+        hearing = false; practising = false; practiceOrdered = 0;
+        refStale = true;
+    }
+    changed();
+}
+
+void LupeAudioProcessor::setPracticeSpeed (int percent)
+{
+    percent = juce::jlimit (lupe::Practice::slowest, lupe::Practice::fastest, percent);
+    if (percent == practiceSpeed) return;
+    practiceSpeed = percent; practiceOrdered = 0; refWraps = 0;
+    if (practising.load()) practice.request (practiceExcerpt(), percent);
+}
+
+void LupeAudioProcessor::practiceTick()
+{
+    if (! practising.load()) return;
+    juce::AudioBuffer<float> b; int percent = 0;
+    if (practice.collect (b, percent))
+    {
+        const juce::SpinLock::ScopedLockType spin (loopLock);
+        if (! hearing.load()) { std::swap (refAudio, b); refPos = 0; refSwap = 0; refWraps = 0; hearing = true; }
+        else { std::swap (refNext, b); refSwap = percent == practiceOrdered ? 2 : 1; }
+        practiceArrived = percent == practiceOrdered;
+        version++;
+    }
+    // Schneller werden: Während der letzten Runde wird das nächste Tempo schon gerechnet
+    const int next = juce::jmin (practiceSpeed + lupe::Practice::step, (int) lupe::Practice::fastest);
+    if (practiceOrdered > 0 && practiceArrived && refSwap.load() == 0)
+    {
+        practiceSpeed = practiceOrdered; practiceOrdered = 0; refWraps = 0;
+        version++;
+    }
+    else if (practiceFaster && practiceOrdered == 0 && hearing.load() && next > practiceSpeed && refSwap.load() == 0 && refWraps.load() >= roundsPerSpeed - 1)
+    {
+        practiceOrdered = next; practiceArrived = false;
+        practice.request (practiceExcerpt(), next);
+    }
 }
 
 void LupeAudioProcessor::hearReference (bool on)
 {
+    if (practising.load()) setPractice (false);
     if (on && ! ref.print.ok) on = false;
     if (on && refStale) loadReferenceAudio();
     hearing = on;
@@ -484,7 +549,7 @@ void LupeAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     const bool rateChanged = std::abs (sampleRate - sr) > 0.5;
     sr = sampleRate;
     maxBlock = juce::jmax (32, samplesPerBlock);
-    if (rateChanged) { looping = false; hearing = false; refStale = true; changed(); }
+    if (rateChanged) { looping = false; practice.cancel(); practising = false; hearing = false; refStale = true; changed(); }
     inD.assign ((size_t) maxBlock, 0.0); outD.assign ((size_t) maxBlock, 0.0); work.assign ((size_t) maxBlock, 0.0f);
     {
         const juce::SpinLock::ScopedLockType sl (ampLock);
@@ -500,6 +565,7 @@ void LupeAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     init (smOut, juce::Decibels::decibelsToGain (value ("out")));
     init (smLoop, looping.load() ? 1.0f : 0.0f);
     init (smRef, hearing.load() ? 1.0f : 0.0f);
+    init (smKeep, practising.load() ? 1.0f : 0.0f); init (smRefLevel, practising.load() ? practiceLevel.load() : 1.0f); init (smRefFade, 1.0f, 0.006);
     const float m = value ("match") * 0.01f;
     echo.prepare (sr); hall.prepare (sr);
     echo.setTime (pEchoTime->load()); echo.setFeedback (pEchoRep->load()); hall.setTime (pHallTime->load());
@@ -534,6 +600,10 @@ void LupeAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     smOut.setTargetValue (juce::Decibels::decibelsToGain (pOut->load()));
     smLoop.setTargetValue (loopOn ? 1.0f : 0.0f);
     smRef.setTargetValue (refOn ? 1.0f : 0.0f);
+    const bool own = practising.load();              // beim Üben hörst du dich weiter
+    smKeep.setTargetValue (own ? 1.0f : 0.0f);
+    smRefLevel.setTargetValue (own ? practiceLevel.load() * practiceLevel.load() * 1.4f : 1.0f);
+    if (refOn && refSwap.load() == 1) smRefFade.setTargetValue (0.0f);
     smNorm.setTargetValue (on ? g0 * std::pow (g1 / g0, match) : 1.0f);
     const float gateDb = pGate->load(), gateThr = juce::Decibels::decibelsToGain (gateDb);
     const bool gateOn = gateDb > gateOff + 0.05f;
@@ -597,15 +667,27 @@ void LupeAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             hall.process (e, hl, hr);
             const float dg = smDry.getNextValue(), wg = smWet.getNextValue();
             float l = e * dg + hl * wg, r = e * dg + hr * wg;
+            const float keep = smKeep.getNextValue(), refLevel = smRefLevel.getNextValue();
             if (const float rp = smRef.getNextValue(); rp > 0.0f)
             {
                 float a = 0, b = 0;
                 if (ll.isLocked() && refAudio.getNumSamples() > 0)
                 {
-                    a = refAudio.getSample (0, refPos); b = refAudio.getSample (1, refPos);
-                    if (++refPos >= refAudio.getNumSamples()) refPos = 0;
+                    const float fade = smRefFade.getNextValue();
+                    a = refAudio.getSample (0, refPos) * fade; b = refAudio.getSample (1, refPos) * fade;
+                    bool wrapped = false;
+                    if (++refPos >= refAudio.getNumSamples()) { refPos = 0; wrapped = true; refWraps.fetch_add (1); }
+                    // Anderes Tempo: gleich, dann kurz ausgeblendet und an derselben Stelle der Musik weiter, oder zur nächsten Runde
+                    if (const int how = refSwap.load(); (how == 1 && fade <= 0.0f) || (how == 2 && wrapped))
+                    {
+                        const double at = (double) refPos / refAudio.getNumSamples();
+                        std::swap (refAudio, refNext);
+                        refPos = how == 2 ? 0 : juce::jlimit (0, juce::jmax (0, refAudio.getNumSamples() - 1), (int) (at * refAudio.getNumSamples()));
+                        refSwap = 0; smRefFade.setTargetValue (1.0f);
+                    }
                 }
-                l += rp * (a - l); r += rp * (b - r);
+                l = l * (1.0f - rp * (1.0f - keep)) + rp * a * refLevel;
+                r = r * (1.0f - rp * (1.0f - keep)) + rp * b * refLevel;
             }
             const float o = smOut.getNextValue();
             l *= o; r *= o;
@@ -618,7 +700,8 @@ void LupeAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         }
         pos += n;
     }
-    if (ll.isLocked() && refAudio.getNumSamples() > 0) refPosition = (float) refPos / (float) refAudio.getNumSamples();
+    if (ll.isLocked() && refAudio.getNumSamples() > 0)               // beim Üben folgt auf jede Runde eine kurze Pause
+        refPosition = juce::jmin (1.0f, (float) refPos / (float) juce::jmax (1, refAudio.getNumSamples() - (own ? (int) (lupe::Practice::rest * sr) : 0)));
     vuL = vuStateL; vuR = vuStateR;
     meterL = juce::jmax (peakL, meterL.load());
     meterR = juce::jmax (peakR, meterR.load());
@@ -632,6 +715,7 @@ void LupeAudioProcessor::getStateInformation (juce::MemoryBlock& dest)
     t.setProperty ("vorbild", ref.recording.file.getFullPathName(), nullptr);
     t.setProperty ("start", ref.start, nullptr); t.setProperty ("laenge", ref.length, nullptr);
     t.setProperty ("instrument", (int) what, nullptr); t.setProperty ("raumFolgt", roomFollows, nullptr);
+    t.setProperty ("tempo", practiceSpeed, nullptr); t.setProperty ("tempoPegel", practiceLevel.load(), nullptr); t.setProperty ("tempoSchneller", practiceFaster, nullptr);
     t.setProperty ("riff", riff.file.getFullPathName(), nullptr);
     t.setProperty ("quelle", (int) ref.source, nullptr); t.setProperty ("zerre", ref.wanted, nullptr);
     t.setProperty ("amp", choice.s.amp.getFullPathName(), nullptr);
@@ -656,6 +740,9 @@ void LupeAudioProcessor::setStateInformation (const void* data, int size)
     apvts.replaceState (t);
 
     finder.stop();
+    setPractice (false);
+    practiceSpeed = juce::jlimit (lupe::Practice::slowest, lupe::Practice::fastest, (int) t.getProperty ("tempo", 70));
+    practiceLevel = juce::jlimit (0.0f, 1.0f, (float) t.getProperty ("tempoPegel", 0.8f)); practiceFaster = t.getProperty ("tempoSchneller", false);
     hearing = false;
     ref = {};
     juce::String error;

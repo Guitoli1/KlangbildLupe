@@ -16,11 +16,14 @@ gleicht ein feiner EQ an, auch Echo und Hall hört sie heraus. Spielst du das Ri
 | **2 Suchen** | Beim ersten Mal hört die Lupe jeden Amp einmal mit einer eingebauten Gitarrenphrase an und merkt sich das Ergebnis. Danach ist die Suche sofort fertig. Die wahrscheinlichsten Amps kommen zuerst dran |
 | **3 Vorschläge** | Klick lädt Amp und Box sofort, einfach dazu spielen. Rechtsklick zeigt weitere Boxen zum selben Amp |
 | **Angleichen** | Rückt den Klang mit einem feinen EQ an das Vorbild heran, stufenlos von 0 % (Amp und Box pur) bis 100 %. Die Vorgabe von 35 % ist bewusst zurückhaltend: Ein Teil des Unterschieds kommt immer von den gespielten Noten |
+| **Üben** | Der Ausschnitt läuft in Schleife, 40 bis 100 % schnell und ohne tiefer zu klingen. Du hörst dich weiter und spielst dazu, *VORBILD* regelt die Lautstärke der Aufnahme. *SCHNELLER WERDEN* legt nach je zwei Runden 5 % zu, bis zum Originaltempo |
 | **Riff einspielen** | Spiel die Stelle aus dem Vorbild mit deiner Gitarre nach. Die Aufnahme beginnt mit dem ersten Ton und endet nach einer kurzen Pause. Die Lupe prüft, ob es dieselben Töne sind, und vergleicht dann direkt: Was noch anders klingt, liegt an Gitarre, Amp und Box und wird ausgeglichen. Such danach noch einmal, dann hören die 40 besten Amps dein Riff |
 | **Echo und Hall** | Was im Vorbild davon zu hören ist, stellt die Lupe selbst ein: Echozeit, Wiederholungen, Hallzeit und wie laut beides ist. Du kannst nachregeln, *Erkennen* holt das Gehörte zurück |
 | **Vorbild hören / Hörprobe** | Schaltet zwischen dem Vorbild und deinen eigenen Takten in Schleife um, beides gleich laut |
 | **Klang sichern** | Schreibt die Box samt Angleichung als IR (Ordner *Klangbild Lupe* in deiner IR-Sammlung) und legt Presets für **Klangbild Duo** und **Klangbild Box** an. Im Kanalzug findest du sie in den Modulen Duo und Box. Mit Echo oder Hall kommen Presets für **Klangbild Echo**, **Klangbild Platte** und das Modul **Raum** dazu |
 | **Sterne und Notizen** | Rechtsklick auf einen Vorschlag: Amp und Box bekommen bis zu fünf Sterne und eine kurze Notiz, sichtbar in allen Klangbild-Karten |
+
+![Üben](docs/ueben.png)
 
 ### Tipps
 - Verglichen wird der Klang, nicht das Gespielte: Ob tiefe Akkorde oder hohe Einzeltöne, rechnet die Lupe weitgehend heraus.

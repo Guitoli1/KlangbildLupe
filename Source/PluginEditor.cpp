@@ -14,6 +14,7 @@ LupeAudioProcessorEditor::LupeAudioProcessorEditor (LupeAudioProcessor& p) : Aud
     setupButton (refBtn, u ("VORBILD HÖREN"), u ("Spielt den Ausschnitt in Schleife, genauso laut wie deinen Klang"), [this] { proc.hearReference (! proc.isHearingReference()); updateButtons(); });
     setupButton (loopBtn, u ("HÖRPROBE"), u ("Spielt deine letzten Takte in Schleife, damit du beim Vergleichen die Hände frei hast"), [this] { proc.setLoop (! proc.isLooping()); updateButtons(); });
     setupButton (riffBtn, "RIFF EINSPIELEN", u ("Spiel die Stelle aus dem Vorbild mit deiner Gitarre nach. Die Aufnahme beginnt mit dem ersten Ton und endet nach einer kurzen Pause. Dann gleicht die Lupe Ton für Ton an, genau auf dein Instrument"), [this] { riffButton(); });
+    setupButton (practiceBtn, u ("ÜBEN"), u ("Der Ausschnitt läuft langsamer in Schleife, ohne tiefer zu klingen, und du spielst dazu. Danach das Riff einspielen"), [this] { proc.setPractice (! proc.isPractising()); updateButtons(); });
     setupButton (roomBtn, "ERKENNEN", u ("Stellt Echo und Hall wieder auf das, was im Vorbild zu hören ist"), [this] { proc.useHeardRoom(); refresh(); });
     setupButton (guitarBtn, "GITARRE", u ("Vergleicht mit einer Gitarrenphrase"), [this] { setInstrument (lupe::guitar); });
     setupButton (bassBtn, "BASS", u ("Vergleicht mit einer Bassphrase, auch ganz ohne Box wie aus der DI-Box"), [this] { setInstrument (lupe::bass); });
@@ -28,6 +29,7 @@ LupeAudioProcessorEditor::LupeAudioProcessorEditor (LupeAudioProcessor& p) : Aud
     waveView.onOpen = [this] { chooseRecording(); };
     gainBar.setTooltip (u ("Wie stark das Vorbild zerrt. Liegt die Schätzung daneben, zieh den Schieber und such noch einmal"));
     for (auto* c : std::initializer_list<juce::Component*> { &waveView, &gainBar, &curveView }) addAndMakeVisible (c);
+    addChildComponent (practiceBar);
 
     list.setRowHeight (38);
     list.setColour (juce::ListBox::backgroundColourId, juce::Colour (0xff15110e));
@@ -312,6 +314,11 @@ void LupeAudioProcessorEditor::updateButtons()
     refBtn.setButtonText (proc.isHearingReference() ? u ("STOPP VORBILD") : u ("VORBILD HÖREN"));
     refBtn.setToggleState (proc.isHearingReference(), juce::dontSendNotification);
     refBtn.setEnabled (proc.getReference().print.ok);
+    practiceBtn.setEnabled (proc.getReference().print.ok);
+    practiceBtn.setButtonText (proc.isPractising() ? "STOPP" : u ("ÜBEN"));
+    practiceBtn.setToggleState (proc.isPractising(), juce::dontSendNotification);
+    practiceBar.setVisible (proc.isPractising()); gainBar.setVisible (! proc.isPractising());
+    practiceBar.refresh();
     loopBtn.setButtonText (proc.isLooping() ? "STOPP" : u ("HÖRPROBE"));
     loopBtn.setToggleState (proc.isLooping(), juce::dontSendNotification);
     guitarBtn.setToggleState (proc.getInstrument() == lupe::guitar, juce::dontSendNotification);
@@ -352,6 +359,7 @@ void LupeAudioProcessorEditor::refresh()
 
 void LupeAudioProcessorEditor::timerCallback()
 {
+    if (proc.isPractising()) { proc.practiceTick(); practiceBar.repaint(); }
     vuLeft.update (proc.vuL.load(), proc.meterL.exchange (0.0f), 1.0f / 30.0f);
     vuRight.update (proc.vuR.load(), proc.meterR.exchange (0.0f), 1.0f / 30.0f);
     refresh();
@@ -547,9 +555,10 @@ void LupeAudioProcessorEditor::resized()
     l.removeFromTop (8);
     auto row = l.removeFromTop (32);
     refBtn.setBounds (row.removeFromRight (136)); row.removeFromRight (8);
+    practiceBtn.setBounds (row.removeFromRight (84)); row.removeFromRight (8);
     sourceBox.setBounds (row);
     l.removeFromTop (8);
-    gainBar.setBounds (l.removeFromTop (54));
+    gainBar.setBounds (l.removeFromTop (54)); practiceBar.setBounds (gainBar.getBounds());
     l.removeFromTop (8);
     step2 = l.removeFromTop (30);
     l.removeFromTop (4);

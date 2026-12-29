@@ -67,8 +67,9 @@ private:
 
     lupe::WaveView waveView { proc, lnf };
     lupe::GainBar gainBar { proc, lnf };
+    lupe::PracticeBar practiceBar { proc, lnf };
     lupe::CurveView curveView { proc, lnf };
-    juce::TextButton openBtn, ampBtn, boxBtn, searchBtn, refBtn, loopBtn, saveBtn, guitarBtn, bassBtn, riffBtn, roomBtn;
+    juce::TextButton openBtn, ampBtn, boxBtn, searchBtn, refBtn, loopBtn, saveBtn, guitarBtn, bassBtn, riffBtn, roomBtn, practiceBtn;
     juce::ComboBox sourceBox;
     juce::ListBox list { {}, this };
     std::vector<std::unique_ptr<Knob>> knobs, roomKnobs;

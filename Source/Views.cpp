@@ -92,7 +92,7 @@ void WaveView::paint (juce::Graphics& g)
         g.fillRect (x - 1.0f, a.getY(), 2.0f, a.getHeight());
         g.fillRoundedRectangle (juce::Rectangle<float> (7.0f, 22.0f).withCentre ({ x, mid }), 2.5f);
     }
-    if (proc.isHearingReference() && mode == 0)
+    if ((proc.isHearingReference() || proc.isPractising()) && mode == 0)
     {
         g.setColour (juce::Colours::white);
         g.fillRect (x0 + (x1 - x0) * proc.refPosition.load(), a.getY(), 1.5f, a.getHeight());
@@ -147,6 +147,62 @@ void GainBar::paint (juce::Graphics& g)
     g.setGradientFill (juce::ColourGradient (juce::Colour (0xfff2ead8), x - 5.0f, b.getY(), juce::Colour (0xff9b9184), x + 5.0f, b.getBottom(), false));
     g.fillRoundedRectangle (juce::Rectangle<float> (12.0f, 22.0f).withCentre ({ x, b.getCentreY() }), 3.0f);
     g.setColour (juce::Colour (0xffa02a1a)); g.fillRect (x - 1.0f, b.getCentreY() - 8.0f, 2.0f, 16.0f);
+}
+
+//==============================================================================
+PracticeBar::PracticeBar (LupeAudioProcessor& p, VintageLookAndFeel& l) : proc (p), lnf (l)
+{
+    faster.setButtonText ("SCHNELLER WERDEN");
+    faster.setTooltip (u ("Nach je zwei Runden 5 % schneller, bis zum Originaltempo"));
+    faster.getProperties().set ("noLamp", true);
+    faster.setColour (juce::TextButton::buttonOnColourId, gold);
+    faster.onClick = [this] { proc.setPracticeFaster (! proc.isPracticeFaster()); refresh(); };
+    addAndMakeVisible (faster);
+}
+void PracticeBar::resized() { faster.setBounds (getWidth() - 146, 0, 136, 28); }
+void PracticeBar::refresh() { faster.setToggleState (proc.isPracticeFaster(), juce::dontSendNotification); repaint(); }
+
+void PracticeBar::mouseDrag (const juce::MouseEvent& e)
+{
+    if (grabbed == 1)
+    {
+        const auto b = tempo();
+        const float x = juce::jlimit (0.0f, 1.0f, (e.position.x - b.getX()) / b.getWidth());
+        proc.setPracticeSpeed (Practice::step * juce::roundToInt (((float) Practice::slowest + x * (float) (Practice::fastest - Practice::slowest)) / (float) Practice::step));
+    }
+    if (grabbed == 2) { const auto b = level(); proc.setPracticeLevel ((e.position.x - b.getX()) / b.getWidth()); }
+    repaint();
+}
+
+void PracticeBar::paint (juce::Graphics& g)
+{
+    const auto b = tempo();
+    const int speed = proc.getPracticeSpeed();
+    g.setFont (lnf.labelFont (13.0f, 0.12f)); g.setColour (ink);
+    g.drawText ("TEMPO", b.withY (b.getY() - 20.0f).withHeight (16.0f), juce::Justification::centredLeft);
+    g.setFont (lnf.labelFontRegular (13.0f));
+    g.drawText (juce::String (speed) + " %" + (proc.isPreparingPractice() ? u (" · rechnet …") : juce::String()), b.withY (b.getY() - 20.0f).withHeight (16.0f), juce::Justification::centredRight);
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff7fb6d8), b.getX(), 0, juce::Colour (0xffe0a050), b.getRight(), 0, false)); g.fillRect (b);
+    g.setColour (juce::Colours::black.withAlpha (0.6f)); g.drawRect (b, 1.0f);
+    auto at = [&] (int percent) { return b.getX() + b.getWidth() * (float) (percent - Practice::slowest) / (float) (Practice::fastest - Practice::slowest); };
+    g.setFont (lnf.labelFontRegular (11.5f));
+    for (int p = Practice::slowest; p <= Practice::fastest; p += 20)
+    {
+        g.setColour (ink.withAlpha (0.5f)); g.fillRect (at (p) - 0.5f, b.getY(), 1.0f, b.getHeight());
+        g.setColour (inkLight.darker (0.3f)); g.drawText (juce::String (p) + " %", juce::Rectangle<float> (40.0f, 14.0f).withCentre ({ juce::jlimit (b.getX() + 12.0f, b.getRight() - 14.0f, at (p)), b.getBottom() + 10.0f }), juce::Justification::centred);
+    }
+    const float x = at (speed);
+    g.setColour (juce::Colours::black.withAlpha (0.4f)); g.fillRoundedRectangle (juce::Rectangle<float> (12.0f, 22.0f).withCentre ({ x + 1.0f, b.getCentreY() + 2.0f }), 3.0f);
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xfff2ead8), x - 5.0f, b.getY(), juce::Colour (0xff9b9184), x + 5.0f, b.getBottom(), false));
+    g.fillRoundedRectangle (juce::Rectangle<float> (12.0f, 22.0f).withCentre ({ x, b.getCentreY() }), 3.0f);
+    g.setColour (juce::Colour (0xffa02a1a)); g.fillRect (x - 1.0f, b.getCentreY() - 8.0f, 2.0f, 16.0f);
+
+    const auto v = level();
+    g.setColour (ink); g.setFont (lnf.labelFont (11.5f, 0.08f));
+    g.drawText ("VORBILD", juce::Rectangle<float> (v.getX() - 58.0f, v.getY() - 5.0f, 54.0f, 16.0f), juce::Justification::centredLeft);
+    g.setColour (juce::Colour (0xff1a1511)); g.fillRoundedRectangle (v, 3.0f);
+    g.setColour (gold); g.fillRoundedRectangle (v.withWidth (juce::jmax (6.0f, v.getWidth() * proc.getPracticeLevel())), 3.0f);
+    g.setColour (juce::Colour (0xfff2ead8)); g.fillEllipse (juce::Rectangle<float> (12.0f, 12.0f).withCentre ({ v.getX() + v.getWidth() * proc.getPracticeLevel(), v.getCentreY() }));
 }
 
 //==============================================================================

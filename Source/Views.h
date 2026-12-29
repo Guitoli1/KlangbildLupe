@@ -49,6 +49,25 @@ private:
     VintageLookAndFeel& lnf;
 };
 
+// Üben: Tempo, Lautstärke des Vorbilds, von Runde zu Runde schneller. Steht statt der Zerre-Leiste
+class PracticeBar : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    PracticeBar (LupeAudioProcessor& p, VintageLookAndFeel& l);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseDown (const juce::MouseEvent& e) override { grabbed = level().expanded (6.0f, 8.0f).contains (e.position) ? 2 : tempo().expanded (6.0f, 14.0f).contains (e.position) ? 1 : 0; mouseDrag (e); }
+    void mouseDrag (const juce::MouseEvent&) override;
+    void refresh();
+private:
+    juce::Rectangle<float> tempo() const { return getLocalBounds().toFloat().reduced (10.0f, 0.0f).withTrimmedTop (20.0f).withHeight (12.0f).withWidth ((float) getWidth() - 184.0f); }
+    juce::Rectangle<float> level() const { return { (float) getWidth() - 92.0f, 40.0f, 82.0f, 6.0f }; }
+    LupeAudioProcessor& proc;
+    VintageLookAndFeel& lnf;
+    juce::TextButton faster;
+    int grabbed = 0;
+};
+
 // Vorbild gegen Vorschlag
 class CurveView : public juce::Component
 {
