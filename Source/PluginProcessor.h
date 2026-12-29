@@ -8,6 +8,8 @@
 #include "Riff.h"
 #include "RoomEar.h"
 #include "RoomFx.h"
+#include "ModEar.h"
+#include "ModFx.h"
 #include "Practice.h"
 
 class LupeAudioProcessor : public juce::AudioProcessor
@@ -49,6 +51,7 @@ public:
         lupe::Print print;                           // print.ok = Ausschnitt ist ausgewertet
         lupe::Notes notes;
         room::Heard room;                            // herausgehörtes Echo und Hall
+        mod::Effects effect;                           // Chorus, Phaser oder Tremolo
         float estimated = 50;                        // geschätzte Zerre
         float wanted = -1;                           // von Hand gestellt; < 0 = Schätzung gilt
         float gain() const { return wanted >= 0 ? wanted : estimated; }
@@ -58,7 +61,7 @@ public:
     lupe::Instrument getInstrument() const { return what; }
     void setInstrument (lupe::Instrument);
 
-    // Echo und Hall: folgen dem Vorbild, bis jemand selbst dreht
+    // Effekt, Echo und Hall: folgen dem Vorbild, bis jemand selbst dreht
     void useHeardRoom();                             // Regler auf das Gehörte stellen
     void roomByHand() { roomFollows = false; }
     bool roomIsFollowing() const { return roomFollows; }
@@ -157,7 +160,9 @@ private:
     std::atomic<float>* pIn = nullptr; std::atomic<float>* pGate = nullptr; std::atomic<float>* pMatch = nullptr;
     std::atomic<float>* pLow = nullptr; std::atomic<float>* pHigh = nullptr; std::atomic<float>* pOut = nullptr;
     std::atomic<float>* pEchoTime = nullptr; std::atomic<float>* pEchoRep = nullptr; std::atomic<float>* pEchoMix = nullptr;
+    std::atomic<float>* pFx = nullptr; std::atomic<float>* pFxRate = nullptr; std::atomic<float>* pFxDepth = nullptr;
     std::atomic<float>* pHallTime = nullptr; std::atomic<float>* pHallMix = nullptr;
+    mod::Effect effect;
     room::Echo echo;
     room::Hall hall;
     juce::SmoothedValue<float> smEcho, smDry, smWet;

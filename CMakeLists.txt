@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(KlangbildLupe VERSION 1.2.0)
+project(KlangbildLupe VERSION 1.3.0)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -68,6 +68,7 @@ target_sources(KlangbildLupe PRIVATE
     Source/PluginEditor.cpp
     Source/Finder.cpp
     Source/RoomEar.cpp
+    Source/ModEar.cpp
     Source/Views.cpp
     Source/VintageUI.cpp)
 

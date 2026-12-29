@@ -72,6 +72,7 @@ public:
         lowCut = eq::makeHighPass (sampleRate, hallLowCut, 0.7071);
         l.reset(); r.reset(); now = -1;
     }
+    void reset() { reverb.reset(); l.reset(); r.reset(); }
     void setTime (float seconds)
     {
         if (juce::exactlyEqual (seconds, now)) return;

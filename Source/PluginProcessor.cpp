@@ -58,6 +58,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout LupeAudioProcessor::createLa
     add ("echomix", "Echo Anteil", { 0.0f, 100.0f, 0.1f }, 0.0f, text (percent));
     add ("halltime", "Hall Zeit", logRange (0.3f, 8.0f), 1.8f, text ([] (float v) { return num (v, 1) + " s"; }));
     add ("hallmix", "Hall Anteil", { 0.0f, 100.0f, 0.1f }, 0.0f, text (percent));
+    l.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "fx", 1 }, "Effekt", juce::StringArray { "Aus", "Chorus", "Phaser", "Tremolo" }, 0));
+    add ("fxrate", "Effekt Tempo", logRange (0.1f, 10.0f), 0.8f, text ([] (float v) { return num (v, v < 3.0f ? 2 : 1) + " Hz"; }));
+    add ("fxdepth", u ("Effekt Stärke"), { 0.0f, 100.0f, 0.1f }, 50.0f, text ([] (float v) { return juce::String (juce::roundToInt (v)) + " %"; }));
     return l;
 }
 
@@ -69,6 +72,7 @@ LupeAudioProcessor::LupeAudioProcessor()
     pIn = apvts.getRawParameterValue ("in"); pGate = apvts.getRawParameterValue ("gate"); pMatch = apvts.getRawParameterValue ("match");
     pLow = apvts.getRawParameterValue ("lowcut"); pHigh = apvts.getRawParameterValue ("highcut"); pOut = apvts.getRawParameterValue ("out");
     pEchoTime = apvts.getRawParameterValue ("echotime"); pEchoRep = apvts.getRawParameterValue ("echorep"); pEchoMix = apvts.getRawParameterValue ("echomix");
+    pFx = apvts.getRawParameterValue ("fx"); pFxRate = apvts.getRawParameterValue ("fxrate"); pFxDepth = apvts.getRawParameterValue ("fxdepth");
     pHallTime = apvts.getRawParameterValue ("halltime"); pHallMix = apvts.getRawParameterValue ("hallmix");
 }
 
@@ -147,10 +151,15 @@ void LupeAudioProcessor::setInstrument (lupe::Instrument i)
 
 void LupeAudioProcessor::readReference()
 {
-    ref.print = {}; ref.notes.clear(); ref.room = {};
+    ref.print = {}; ref.notes.clear(); ref.room = {}; ref.effect = {};
     juce::AudioBuffer<float> b;
     if (ref.recording.isOpen() && lupe::Recording::readExcerpt (ref.recording.file, ref.start, ref.length, ref.source, lupe::rate, b))
     {
+        // Der Effekt steht oft nur auf einer Seite oder läuft dort versetzt, deshalb jede Seite für sich anhören
+        float same = 0, apart = 0;
+        for (int i = 0; i < b.getNumSamples(); ++i) { const float m = b.getSample (0, i) + b.getSample (1, i), s = b.getSample (0, i) - b.getSample (1, i); same += m * m; apart += s * s; }
+        auto fx = mod::hear (b.getReadPointer (0), b.getNumSamples());
+        if (apart > 0.01f * same) { const auto other = mod::hear (b.getReadPointer (1), b.getNumSamples()); if (other.sure > fx.sure) fx = other; }
         for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, 0.5f * (b.getSample (0, i) + b.getSample (1, i)));
         const float* x = b.getReadPointer (0); const int n = b.getNumSamples();
         ref.print = lupe::makePrint (x, n, what);
@@ -160,6 +169,7 @@ void LupeAudioProcessor::readReference()
             ref.notes = lupe::makeNotes (x, n);
             ref.room = room::listen (x, n);
             room::judge (ref.room);
+            ref.effect = fx;
             if (roomFollows) useHeardRoom();
         }
     }
@@ -187,6 +197,8 @@ void LupeAudioProcessor::useHeardRoom()
     if (s.echoMix > 0) { setParam ("echotime", s.echoMs); setParam ("echorep", s.echoRepeat); }
     if (s.hallMix > 0) setParam ("halltime", s.hallSeconds);
     setParam ("echomix", s.echoMix); setParam ("hallmix", s.hallMix);
+    setParam ("fx", (float) ref.effect.kind);
+    if (ref.effect.kind != mod::none) { setParam ("fxrate", ref.effect.rate); setParam ("fxdepth", ref.effect.strength); }
     changed();
 }
 
@@ -427,6 +439,14 @@ juce::String LupeAudioProcessor::save (const juce::String& name, juce::String& e
         ok = preset ("Raum", {}, { { "d_on", 0.0f }, { "e_on", em >= 0.5f ? 1.0f : 0.0f }, { "e_time", value ("echotime") }, { "e_sync", 0.0f }, { "e_fb", juce::jmin (90.0f, value ("echorep") * room::raumFeedback) },
                                    { "e_tone", 45.0f }, { "e_wow", 15.0f }, { "e_mix", juce::jmin (100.0f, em * room::raumEcho) }, { "e_pp", 0.0f }, { "s_on", hm >= 0.5f ? 1.0f : 0.0f }, { "s_dwell", 25.0f },
                                    { "s_decay", juce::jlimit (0.5f, 5.0f, value ("halltime")) }, { "s_tone", 45.0f }, { "s_mix", juce::jmin (100.0f, 100.0f * room::raumHall * std::tan (juce::jmin (90.0f, hm) * 0.01f * juce::MathConstants<float>::halfPi)) }, { "out", 0.0f } }) && ok;
+    if (const int kind = juce::roundToInt (value ("fx")); kind != mod::none && value ("fxdepth") >= 0.5f)
+    {
+        const auto r = mod::recipe (kind, value ("fxdepth"));
+        const float hz = value ("fxrate");
+        ok = (kind == mod::chorusFx ? preset ("Chorus", {}, { { "mode", 0.0f }, { "speed", hz }, { "sync", 0.0f }, { "division", 2.0f }, { "depth", r.depth }, { "manual", r.manual }, { "feedback", 0.0f }, { "mix", r.mix }, { "stereo", 1.0f }, { "bbd", 1.0f }, { "out", 0.0f } })
+            : kind == mod::phaserFx ? preset ("Phaser", {}, { { "stages", 0.0f }, { "speed", hz }, { "sync", 0.0f }, { "division", 2.0f }, { "depth", r.depth }, { "manual", r.manual }, { "feedback", 0.0f }, { "mix", r.mix }, { "stereo", 1.0f }, { "vintage", 1.0f }, { "out", 0.0f } })
+                                    : preset ("Vibe", {}, { { "mode", 0.0f }, { "speed", juce::jlimit (0.3f, 12.0f, hz) }, { "sync", 0.0f }, { "division", 3.0f }, { "depth", r.depth }, { "shape", mod::tremoloShape }, { "stereo", 0.0f }, { "out", 0.0f } })) && ok;
+    }
     if (! ok) { error = "Die Box ist gesichert, aber die Presets nicht"; return {}; }
     {
         auto& r = IrLibrary::ratings();
@@ -567,6 +587,7 @@ void LupeAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     init (smRef, hearing.load() ? 1.0f : 0.0f);
     init (smKeep, practising.load() ? 1.0f : 0.0f); init (smRefLevel, practising.load() ? practiceLevel.load() : 1.0f); init (smRefFade, 1.0f, 0.006);
     const float m = value ("match") * 0.01f;
+    effect.set (juce::roundToInt (pFx->load()), pFxRate->load(), pFxDepth->load()); effect.prepare (sr);
     echo.prepare (sr); hall.prepare (sr);
     echo.setTime (pEchoTime->load()); echo.setFeedback (pEchoRep->load()); hall.setTime (pHallTime->load());
     init (smEcho, pEchoMix->load() * 0.01f);
@@ -592,6 +613,8 @@ void LupeAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     if (! loopOn && ! refOn) recorder.feed (L, inR != nullptr ? inR : L, total);
     if (! loopOn) take.feed (L, inR != nullptr ? inR : L, total);
     echo.setTime (pEchoTime->load()); echo.setFeedback (pEchoRep->load()); hall.setTime (pHallTime->load());
+    effect.set (juce::roundToInt (pFx->load()), pFxRate->load(), pFxDepth->load());
+    const bool fxOn = effect.isOn();
     smEcho.setTargetValue (pEchoMix->load() * 0.01f);
     smDry.setTargetValue (std::cos (pHallMix->load() * 0.01f * juce::MathConstants<float>::halfPi)); smWet.setTargetValue (std::sin (pHallMix->load() * 0.01f * juce::MathConstants<float>::halfPi));
 
@@ -661,12 +684,14 @@ void LupeAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
                 gateGain += (t - gateGain) * (t > gateGain ? gainAtt : gainRel);
                 g = gateGain;
             }
-            // Echo und Hall liegen hinter der Box, wie im Studio
-            const float m = work[(size_t) i] * g, e = m + smEcho.getNextValue() * echo.process (m);
+            // Effekt, Echo und Hall liegen hinter der Box, wie im Studio
+            float fl = work[(size_t) i] * g, fr = fl;
+            if (fxOn) effect.process (fl, fl, fr);
+            const float m = fxOn ? 0.5f * (fl + fr) : fl, back = smEcho.getNextValue() * echo.process (m);
             float hl, hr;
-            hall.process (e, hl, hr);
+            hall.process (m + back, hl, hr);
             const float dg = smDry.getNextValue(), wg = smWet.getNextValue();
-            float l = e * dg + hl * wg, r = e * dg + hr * wg;
+            float l = (fl + back) * dg + hl * wg, r = (fr + back) * dg + hr * wg;
             const float keep = smKeep.getNextValue(), refLevel = smRefLevel.getNextValue();
             if (const float rp = smRef.getNextValue(); rp > 0.0f)
             {

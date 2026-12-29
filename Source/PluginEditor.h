@@ -29,6 +29,7 @@ public:
     int getNumRows() override { return (int) rows.size(); }
     void pick (int row);
     void setInstrument (lupe::Instrument);
+    void showEffect (bool on) { setShowFx (on); }    // für Tests
 
 private:
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
@@ -53,6 +54,7 @@ private:
     void askSave();
     void say (const juce::String&);
     void updateButtons();
+    void setShowFx (bool);
     void renderTextures();
     void drawEngraved (juce::Graphics&, const juce::String&, juce::Rectangle<float>, juce::Font, juce::Justification);
     void drawStep (juce::Graphics&, int number, const juce::String&, juce::Rectangle<int>);
@@ -69,10 +71,13 @@ private:
     lupe::GainBar gainBar { proc, lnf };
     lupe::PracticeBar practiceBar { proc, lnf };
     lupe::CurveView curveView { proc, lnf };
-    juce::TextButton openBtn, ampBtn, boxBtn, searchBtn, refBtn, loopBtn, saveBtn, guitarBtn, bassBtn, riffBtn, roomBtn, practiceBtn;
+    juce::TextButton openBtn, ampBtn, boxBtn, searchBtn, refBtn, loopBtn, saveBtn, guitarBtn, bassBtn, riffBtn, roomBtn, practiceBtn, roomTab, fxTab;
+    std::array<juce::TextButton, mod::numKinds> fxBtns;
     juce::ComboBox sourceBox;
     juce::ListBox list { {}, this };
-    std::vector<std::unique_ptr<Knob>> knobs, roomKnobs;
+    std::vector<std::unique_ptr<Knob>> knobs, roomKnobs, fxKnobs;
+    bool showFx = false;
+    int seenFx = -1;
     std::unique_ptr<juce::FileChooser> chooser;
     std::unique_ptr<juce::AlertWindow> dialog;
     kb::RatingPopup ratingPopup { lnf };

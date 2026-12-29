@@ -15,7 +15,7 @@ LupeAudioProcessorEditor::LupeAudioProcessorEditor (LupeAudioProcessor& p) : Aud
     setupButton (loopBtn, u ("HÖRPROBE"), u ("Spielt deine letzten Takte in Schleife, damit du beim Vergleichen die Hände frei hast"), [this] { proc.setLoop (! proc.isLooping()); updateButtons(); });
     setupButton (riffBtn, "RIFF EINSPIELEN", u ("Spiel die Stelle aus dem Vorbild mit deiner Gitarre nach. Die Aufnahme beginnt mit dem ersten Ton und endet nach einer kurzen Pause. Dann gleicht die Lupe Ton für Ton an, genau auf dein Instrument"), [this] { riffButton(); });
     setupButton (practiceBtn, u ("ÜBEN"), u ("Der Ausschnitt läuft langsamer in Schleife, ohne tiefer zu klingen, und du spielst dazu. Danach das Riff einspielen"), [this] { proc.setPractice (! proc.isPractising()); updateButtons(); });
-    setupButton (roomBtn, "ERKENNEN", u ("Stellt Echo und Hall wieder auf das, was im Vorbild zu hören ist"), [this] { proc.useHeardRoom(); refresh(); });
+    setupButton (roomBtn, "ERKENNEN", u ("Stellt Effekt, Echo und Hall wieder auf das, was im Vorbild zu hören ist"), [this] { proc.useHeardRoom(); refresh(); });
     setupButton (guitarBtn, "GITARRE", u ("Vergleicht mit einer Gitarrenphrase"), [this] { setInstrument (lupe::guitar); });
     setupButton (bassBtn, "BASS", u ("Vergleicht mit einer Bassphrase, auch ganz ohne Box wie aus der DI-Box"), [this] { setInstrument (lupe::bass); });
     setupButton (saveBtn, "KLANG SICHERN", u ("Schreibt die Box samt Angleichung als IR und legt Presets für Klangbild Duo und Box an, auch für den Kanalzug. Mit Echo oder Hall kommen Presets für Klangbild Echo, Platte und das Modul Raum dazu"), [this] { askSave(); });
@@ -55,6 +55,27 @@ LupeAudioProcessorEditor::LupeAudioProcessorEditor (LupeAudioProcessor& p) : Aud
         k.slider.setTooltip (u (tip));
         k.slider.onDragStart = [this] { proc.roomByHand(); updateButtons(); };
     }
+
+    // Zweites Blatt: Chorus, Phaser, Tremolo
+    setupButton (roomTab, "ECHO UND HALL", "Echo und Hall einstellen", [this] { setShowFx (false); });
+    setupButton (fxTab, "EFFEKT", "Chorus, Phaser oder Tremolo einstellen", [this] { setShowFx (true); });
+    const char* fxNames[] = { "AUS", "CHORUS", "PHASER", "TREMOLO" };
+    for (int i = 0; i < mod::numKinds; ++i)
+        setupButton (fxBtns[(size_t) i], fxNames[i], {}, [this, i]
+        {
+            proc.roomByHand();
+            auto* p = proc.apvts.getParameter ("fx");
+            p->beginChangeGesture(); p->setValueNotifyingHost (p->convertTo0to1 ((float) i)); p->endChangeGesture();
+            updateButtons();
+        });
+    for (auto [id, name, tip] : { std::tuple { "fxrate", "TEMPO", "Wie schnell der Effekt schwingt" }, { "fxdepth", "STÄRKE", "Wie deutlich der Effekt zu hören ist" } })
+    {
+        auto& k = addKnob (fxKnobs, id, u (name));
+        k.small = true;
+        k.slider.setTooltip (u (tip));
+        k.slider.onDragStart = [this] { proc.roomByHand(); updateButtons(); };
+    }
+    setShowFx (false);
 
     addAndMakeVisible (vuLeft);
     addAndMakeVisible (vuRight);
@@ -309,8 +330,21 @@ void LupeAudioProcessorEditor::mouseMove (const juce::MouseEvent& e)
     curveView.setPreview (juce::isPositiveAndBelow (r, (int) rows.size()) ? &rows[(size_t) r] : nullptr);
 }
 
+void LupeAudioProcessorEditor::setShowFx (bool on)
+{
+    showFx = on;
+    for (auto& k : roomKnobs) k->slider.setVisible (! on);
+    for (auto& k : fxKnobs) k->slider.setVisible (on);
+    for (auto& b : fxBtns) b.setVisible (on);
+    updateButtons();
+    repaint (leftArea);
+}
+
 void LupeAudioProcessorEditor::updateButtons()
 {
+    roomTab.setToggleState (! showFx, juce::dontSendNotification); fxTab.setToggleState (showFx, juce::dontSendNotification);
+    seenFx = juce::roundToInt (proc.value ("fx"));
+    for (int i = 0; i < mod::numKinds; ++i) fxBtns[(size_t) i].setToggleState (i == seenFx, juce::dontSendNotification);
     refBtn.setButtonText (proc.isHearingReference() ? u ("STOPP VORBILD") : u ("VORBILD HÖREN"));
     refBtn.setToggleState (proc.isHearingReference(), juce::dontSendNotification);
     refBtn.setEnabled (proc.getReference().print.ok);
@@ -371,6 +405,7 @@ void LupeAudioProcessorEditor::timerCallback()
         refresh(); updateButtons();
     }
     if (const int now = (int) proc.take.get() * 100 + (proc.take.get() == lupe::Take::recording ? (int) proc.take.seconds() : 0); now != seenTake) { seenTake = now; updateButtons(); }
+    if (juce::roundToInt (proc.value ("fx")) != seenFx) updateButtons();
     if (statusTicks > 0 && --statusTicks == 0) { status = {}; repaint (statusArea); }
 }
 
@@ -485,15 +520,16 @@ void LupeAudioProcessorEditor::paint (juce::Graphics& g)
     // Echo und Hall
     g.setColour (ink.withAlpha (0.35f)); g.drawHorizontalLine (roomHead.getY() - 7, (float) leftArea.getX(), (float) leftArea.getRight());
     g.setColour (juce::Colours::white.withAlpha (0.45f)); g.drawHorizontalLine (roomHead.getY() - 6, (float) leftArea.getX(), (float) leftArea.getRight());
-    drawEngraved (g, "ECHO UND HALL", roomHead.toFloat(), lnf.labelFont (15.0f, 0.15f), juce::Justification::centredLeft);
     if (const auto& heard = proc.getReference().room; heard.ok)
     {
         const auto& h = heard.settings;
         juce::StringArray t;
+        static const char* const kinds[] = { "", "Chorus", "Phaser", "Tremolo" };
+        if (const auto& f = proc.getReference().effect; f.kind != mod::none) t.add (kinds[f.kind]);
         if (h.echoMix > 0) t.add ("Echo " + juce::String (juce::roundToInt (h.echoMs)) + " ms");
-        if (h.hallMix > 0) t.add ("Hall rund " + juce::String (h.hallSeconds, 1).replaceCharacter ('.', ',') + " s");
+        if (h.hallMix > 0) t.add ("Hall " + juce::String (h.hallSeconds, 1).replaceCharacter ('.', ',') + " s");
         g.setColour (inkLight.darker (0.2f)); g.setFont (lnf.labelFontRegular (13.5f));
-        g.drawText (t.isEmpty() ? u ("Im Vorbild ist fast nichts davon") : u ("Gehört: ") + t.joinIntoString (" und "), roomLine, juce::Justification::centredLeft, true);
+        g.drawText (t.isEmpty() ? u ("Im Vorbild ist fast nichts davon") : u ("Gehört: ") + t.joinIntoString (", "), roomLine, juce::Justification::centredLeft, true);
     }
 
     // Fortschritt neben dem Suchknopf
@@ -515,7 +551,7 @@ void LupeAudioProcessorEditor::paint (juce::Graphics& g)
     if (info.isEmpty()) info = c.error.isNotEmpty() ? c.error : c.loaded && rows.empty() ? "Geladen: " + c.s.ampName + (c.s.boxName.isNotEmpty() ? "  +  " + c.s.boxName : juce::String()) : ! rows.empty() ? u ("Klick lädt sofort · Rechtsklick: andere Box zu diesem Amp") : juce::String();
     g.drawFittedText (info, statusArea, juce::Justification::centredRight, 1, 0.8f);
 
-    for (auto* group : { &knobs, &roomKnobs })
+    for (auto* group : { &knobs, showFx ? &fxKnobs : &roomKnobs })
     for (auto& k : *group)
     {
         const auto sb = k->slider.getBounds().toFloat();
@@ -569,11 +605,18 @@ void LupeAudioProcessorEditor::resized()
     auto s = l.removeFromTop (38); searchBtn.setBounds (s.removeFromLeft (136)); s.removeFromLeft (14); progressArea = s.reduced (0, 3);
     l.removeFromTop (16);
     auto rh = l.removeFromTop (26);
-    roomHead = rh.removeFromLeft (136);
-    roomBtn.setBounds (rh.removeFromRight (92)); rh.removeFromRight (6);
+    roomHead = rh;
+    roomTab.setBounds (rh.removeFromLeft (106)); rh.removeFromLeft (3); fxTab.setBounds (rh.removeFromLeft (62)); rh.removeFromLeft (10);
+    roomBtn.setBounds (rh.removeFromRight (78)); rh.removeFromRight (6);
     roomLine = rh;
     const int rw = l.getWidth() / juce::jmax (1, (int) roomKnobs.size());
     l.removeFromTop (2);
+    {
+        auto f = l;
+        for (size_t i = 0; i < fxKnobs.size(); ++i) fxKnobs[i]->slider.setBounds (juce::Rectangle<int> (l.getX() + (int) (3 + i) * rw, l.getY(), rw, juce::jmin (rw + 14, l.getHeight() - 26)).reduced (1, 0));
+        auto grid = f.withWidth (3 * rw - 20).withTrimmedTop (12).withHeight (76);
+        for (int i = 0; i < mod::numKinds; ++i) fxBtns[(size_t) i].setBounds (grid.getX() + (i % 2) * (grid.getWidth() / 2 + 3), grid.getY() + (i / 2) * 40, grid.getWidth() / 2 - 3, 34);
+    }
     for (auto& k : roomKnobs) k->slider.setBounds (l.removeFromLeft (rw).withHeight (juce::jmin (rw + 14, l.getHeight() - 26)).reduced (1, 0));
 
     auto r = rightArea;

@@ -19,9 +19,12 @@ gleicht ein feiner EQ an, auch Echo und Hall hört sie heraus. Spielst du das Ri
 | **Üben** | Der Ausschnitt läuft in Schleife, 40 bis 100 % schnell und ohne tiefer zu klingen. Du hörst dich weiter und spielst dazu, *VORBILD* regelt die Lautstärke der Aufnahme. *SCHNELLER WERDEN* legt nach je zwei Runden 5 % zu, bis zum Originaltempo |
 | **Riff einspielen** | Spiel die Stelle aus dem Vorbild mit deiner Gitarre nach. Die Aufnahme beginnt mit dem ersten Ton und endet nach einer kurzen Pause. Die Lupe prüft, ob es dieselben Töne sind, und vergleicht dann direkt: Was noch anders klingt, liegt an Gitarre, Amp und Box und wird ausgeglichen. Such danach noch einmal, dann hören die 40 besten Amps dein Riff |
 | **Echo und Hall** | Was im Vorbild davon zu hören ist, stellt die Lupe selbst ein: Echozeit, Wiederholungen, Hallzeit und wie laut beides ist. Du kannst nachregeln, *Erkennen* holt das Gehörte zurück |
+| **Effekt** | Chorus, Phaser und Tremolo erkennt die Lupe ebenfalls und stellt Tempo und Stärke ein (Blatt *EFFEKT*). Bei Stereoaufnahmen hört sie jede Seite für sich an. Stimmt es nicht, wählst du den Effekt selbst |
 | **Vorbild hören / Hörprobe** | Schaltet zwischen dem Vorbild und deinen eigenen Takten in Schleife um, beides gleich laut |
-| **Klang sichern** | Schreibt die Box samt Angleichung als IR (Ordner *Klangbild Lupe* in deiner IR-Sammlung) und legt Presets für **Klangbild Duo** und **Klangbild Box** an. Im Kanalzug findest du sie in den Modulen Duo und Box. Mit Echo oder Hall kommen Presets für **Klangbild Echo**, **Klangbild Platte** und das Modul **Raum** dazu |
+| **Klang sichern** | Schreibt die Box samt Angleichung als IR (Ordner *Klangbild Lupe* in deiner IR-Sammlung) und legt Presets für **Klangbild Duo** und **Klangbild Box** an. Im Kanalzug findest du sie in den Modulen Duo und Box. Mit Echo oder Hall kommen Presets für **Klangbild Echo**, **Klangbild Platte** und das Modul **Raum** dazu, mit Effekt eines für **Klangbild Chorus**, **Phaser** oder **Vibe**, auch für die Pedal-Plätze im Kanalzug |
 | **Sterne und Notizen** | Rechtsklick auf einen Vorschlag: Amp und Box bekommen bis zu fünf Sterne und eine kurze Notiz, sichtbar in allen Klangbild-Karten |
+
+![Effekt](docs/effekt.png)
 
 ![Üben](docs/ueben.png)
 
@@ -30,7 +33,8 @@ gleicht ein feiner EQ an, auch Echo und Hall hört sie heraus. Spielst du das Ri
 - Wie deine Gitarre klingt, weiß die Lupe erst, wenn du das Riff nachspielst. Im Test hat sich der Abstand zum Vorbild damit mehr als halbiert. Es muss nicht perfekt sein und nicht im selben Tempo, nur dieselben Töne enthalten.
 - Ohne Riff hilft *Eingang*, den Vorschlag an deinen Anschlag anzupassen.
 - Die Prozentzahl ist eine Schätzung. Hör dir ruhig die ersten fünf Vorschläge an.
-- Die Echozeit trifft die Lupe auf wenige Millisekunden, die Hallzeit nur ungefähr. Am besten klappt beides, wenn das Instrument allein spielt. Programmierte Drums im Hintergrund können ein Echo vortäuschen, dann *Anteil* auf null drehen. Modulation (Chorus, Phaser, Tremolo) erkennt sie nicht.
+- Die Echozeit trifft die Lupe auf wenige Millisekunden, die Hallzeit nur ungefähr. Am besten klappt beides, wenn das Instrument allein spielt. Programmierte Drums im Hintergrund können ein Echo vortäuschen, dann *Anteil* auf null drehen.
+- Effekte findet die Lupe am besten an Stellen, an denen Töne oder Akkorde stehen bleiben, und wenn sie deutlich zu hören sind. Im Test hat sie etwa zwei von drei gefunden, Tremolo am sichersten, Chorus am seltensten. Einen Effekt, der nicht da ist, meldet sie nur selten. Längere Ausschnitte machen das Urteil sicherer. Phaser und Tremolo trifft sie meist auf das genaue Tempo, beim Chorus nur ungefähr.
 - Ordner, Messungen und ausgeblendete Dateien sind dieselben wie in Klangbild Kompass und Klangbild Atlas. Neue Profile misst die Lupe beim ersten Mal selbst.
 - Die Aufnahme bleibt, wo sie ist. Das Projekt merkt sich nur den Pfad, den Ausschnitt und den gewählten Klang. Deine Riffs liegen neben den Messungen der Sammlung, aufgehoben werden die letzten 60.
 
