@@ -5,6 +5,9 @@
 #include "NamSlot.h"
 #include "SwapFade.h"
 #include "Phrase.h"
+#include "Riff.h"
+#include "RoomEar.h"
+#include "RoomFx.h"
 
 class LupeAudioProcessor : public juce::AudioProcessor
 {
@@ -24,7 +27,7 @@ public:
     bool acceptsMidi() const override  { return false; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 0.05; }
+    double getTailLengthSeconds() const override { return 5.0; }
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
     void setCurrentProgram (int) override {}
@@ -43,12 +46,36 @@ public:
         double start = 0, length = 8;
         lupe::Source source = lupe::whole;
         lupe::Print print;                           // print.ok = Ausschnitt ist ausgewertet
+        lupe::Notes notes;
+        room::Heard room;                            // herausgehörtes Echo und Hall
         float estimated = 50;                        // geschätzte Zerre
         float wanted = -1;                           // von Hand gestellt; < 0 = Schätzung gilt
         float gain() const { return wanted >= 0 ? wanted : estimated; }
     };
     const Reference& getReference() const { return ref; }
     void setWantedGain (float g) { ref.wanted = g; changed(); }
+    lupe::Instrument getInstrument() const { return what; }
+    void setInstrument (lupe::Instrument);
+
+    // Echo und Hall: folgen dem Vorbild, bis jemand selbst dreht
+    void useHeardRoom();                             // Regler auf das Gehörte stellen
+    void roomByHand() { roomFollows = false; }
+    bool roomIsFollowing() const { return roomFollows; }
+
+    // Dasselbe Riff selbst nachgespielt: Dann wird Ton für Ton verglichen statt über den Daumen
+    struct Riff
+    {
+        std::vector<float> dry;                      // 48 kHz, ohne Eingangsregler; leer = keins
+        lupe::Notes notes;
+        juce::File file;                             // für das nächste Öffnen des Projekts
+        int number = 0;
+        float match = 0;                             // Ähnlichkeit der Töne mit dem Vorbild
+        bool fits() const { return ! dry.empty() && match >= 0.3f; }
+    };
+    const Riff& getRiff() const { return riff; }
+    lupe::Take take;
+    bool finishRiff();                               // Message-Thread, wenn take fertig ist; false = zu kurz
+    void dropRiff();
 
     // 2. Suche in den Sammlungen von Kompass und Atlas
     kompass::Library amps;
@@ -63,6 +90,10 @@ public:
         bool loaded = false;
         lupe::Suggestion s;
         irtools::Curve eq {};                        // was dem Vorschlag zum Vorbild noch fehlt, in dB (bei 100 %)
+        irtools::Curve riff {};                      // der Amp mit dem nachgespielten Riff
+        juce::String riffKey;                        // wozu riff gehört
+        bool exact = false;                          // mit dem Riff verglichen
+        irtools::Curve shape() const { if (! exact) return s.shape(); auto t = s; t.level = riff; return t.shape(); }
         irtools::Curve heard {};                     // der Amp mit deinem Spiel, sonst mit der eingebauten Phrase: für „gleich laut“
         juce::String error;
     };
@@ -88,6 +119,11 @@ private:
     void changed() { version++; }
     void readReference();
     irtools::Curve withOwnPlaying (const lupe::Suggestion&) const;
+    void compare();                                  // was fehlt dem Vorschlag noch?
+    std::vector<float> riffAtAmp() const;
+    bool loadRiff (const juce::File&);
+    static juce::File riffFolder() { return kompass::Cache::folder().getChildFile ("Lupe-Riffs"); }
+    void setParam (const char* id, float value);
     void updateMatch();                              // Box und Angleichung an den Audio-Thread geben
     void loadReferenceAudio();
     mic::Series series() const;
@@ -95,11 +131,20 @@ private:
 
     Reference ref;
     Choice choice;
+    Riff riff;
+    lupe::Instrument what = lupe::guitar;
+    bool roomFollows = true;
+    int riffCount = 0;
     irtools::Buf boxIr;                              // 48 kHz, leer = keine Box nötig
     bool refStale = true;                            // Ausschnitt noch nicht für das Abhören geladen
 
     std::atomic<float>* pIn = nullptr; std::atomic<float>* pGate = nullptr; std::atomic<float>* pMatch = nullptr;
     std::atomic<float>* pLow = nullptr; std::atomic<float>* pHigh = nullptr; std::atomic<float>* pOut = nullptr;
+    std::atomic<float>* pEchoTime = nullptr; std::atomic<float>* pEchoRep = nullptr; std::atomic<float>* pEchoMix = nullptr;
+    std::atomic<float>* pHallTime = nullptr; std::atomic<float>* pHallMix = nullptr;
+    room::Echo echo;
+    room::Hall hall;
+    juce::SmoothedValue<float> smEcho, smDry, smWet;
     juce::SpinLock ampLock;
     std::unique_ptr<NamSlot> amp;
     kb::SwapFade swapFade;

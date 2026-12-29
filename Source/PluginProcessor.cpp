@@ -52,6 +52,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout LupeAudioProcessor::createLa
     add ("lowcut", "Low Cut", logRange (20.0f, 400.0f), 20.0f, hzAttr());
     add ("highcut", "High Cut", logRange (2000.0f, 20000.0f), 20000.0f, hzAttr());
     add ("out", "Ausgang", { -24.0f, 12.0f, 0.01f }, 0.0f, dbAttr());
+    const auto percent = [] (float v) { return v < 0.5f ? juce::String ("Aus") : juce::String (juce::roundToInt (v)) + " %"; };
+    add ("echotime", "Echo Zeit", logRange (60.0f, 700.0f), 350.0f, text ([] (float v) { return juce::String (juce::roundToInt (v)) + " ms"; }));
+    add ("echorep", "Echo Wiederholungen", { 0.0f, 9.0f, 0.01f }, 3.0f, text ([] (float v) { return num (v, 1); }));
+    add ("echomix", "Echo Anteil", { 0.0f, 100.0f, 0.1f }, 0.0f, text (percent));
+    add ("halltime", "Hall Zeit", logRange (0.3f, 8.0f), 1.8f, text ([] (float v) { return num (v, 1) + " s"; }));
+    add ("hallmix", "Hall Anteil", { 0.0f, 100.0f, 0.1f }, 0.0f, text (percent));
     return l;
 }
 
@@ -62,6 +68,8 @@ LupeAudioProcessor::LupeAudioProcessor()
 {
     pIn = apvts.getRawParameterValue ("in"); pGate = apvts.getRawParameterValue ("gate"); pMatch = apvts.getRawParameterValue ("match");
     pLow = apvts.getRawParameterValue ("lowcut"); pHigh = apvts.getRawParameterValue ("highcut"); pOut = apvts.getRawParameterValue ("out");
+    pEchoTime = apvts.getRawParameterValue ("echotime"); pEchoRep = apvts.getRawParameterValue ("echorep"); pEchoMix = apvts.getRawParameterValue ("echomix");
+    pHallTime = apvts.getRawParameterValue ("halltime"); pHallMix = apvts.getRawParameterValue ("hallmix");
 }
 
 LupeAudioProcessor::~LupeAudioProcessor() { finder.stop(); }
@@ -114,6 +122,7 @@ bool LupeAudioProcessor::openRecording (const juce::File& f, juce::String& error
     ref.start = ref.recording.findStart (ref.length);
     ref.source = lupe::whole;
     ref.wanted = -1;
+    roomFollows = true;
     readReference();
     return true;
 }
@@ -127,19 +136,143 @@ void LupeAudioProcessor::setExcerpt (double start, double length, lupe::Source s
     readReference();
 }
 
+void LupeAudioProcessor::setInstrument (lupe::Instrument i)
+{
+    if (i == what) return;
+    what = i;
+    finder.stop();
+    dropRiff();
+    readReference();
+}
+
 void LupeAudioProcessor::readReference()
 {
-    ref.print = {};
+    ref.print = {}; ref.notes.clear(); ref.room = {};
     juce::AudioBuffer<float> b;
     if (ref.recording.isOpen() && lupe::Recording::readExcerpt (ref.recording.file, ref.start, ref.length, ref.source, lupe::rate, b))
     {
         for (int i = 0; i < b.getNumSamples(); ++i) b.setSample (0, i, 0.5f * (b.getSample (0, i) + b.getSample (1, i)));
-        ref.print = lupe::makePrint (b.getReadPointer (0), b.getNumSamples());
-        if (ref.print.ok) ref.estimated = lupe::estimateGain (ref.print);
+        const float* x = b.getReadPointer (0); const int n = b.getNumSamples();
+        ref.print = lupe::makePrint (x, n, what);
+        if (ref.print.ok)
+        {
+            ref.estimated = lupe::estimateGain (ref.print, what);
+            ref.notes = lupe::makeNotes (x, n);
+            ref.room = room::listen (x, n);
+            room::judge (ref.room);
+            if (roomFollows) useHeardRoom();
+        }
     }
+    riff.match = lupe::sameNotes (riff.notes, ref.notes);
     refStale = true;
     if (hearing.load()) loadReferenceAudio();
-    if (choice.loaded && ref.print.ok) { choice.eq = lupe::Finder::missing (ref.print.shape(), choice.s.shape()); updateMatch(); }
+    compare();
+    changed();
+}
+
+void LupeAudioProcessor::setParam (const char* id, float v)
+{
+    auto* p = apvts.getParameter (id);
+    const float n = p->convertTo0to1 (v);
+    if (juce::approximatelyEqual (n, p->getValue())) return;
+    p->beginChangeGesture(); p->setValueNotifyingHost (n); p->endChangeGesture();
+}
+
+void LupeAudioProcessor::useHeardRoom()
+{
+    roomFollows = true;
+    if (! ref.room.ok) return;
+    const auto s = ref.room.settings;
+    if (s.echoMix > 0) { setParam ("echotime", s.echoMs); setParam ("echorep", s.echoRepeat); }
+    if (s.hallMix > 0) setParam ("halltime", s.hallSeconds);
+    setParam ("echomix", s.echoMix); setParam ("hallmix", s.hallMix);
+    changed();
+}
+
+//==============================================================================
+std::vector<float> LupeAudioProcessor::riffAtAmp() const
+{
+    auto x = riff.dry;
+    const float g = juce::Decibels::decibelsToGain (pIn->load());
+    for (float& v : x) v *= g;
+    return x;
+}
+
+void LupeAudioProcessor::compare()
+{
+    if (! choice.loaded) return;
+    choice.exact = false;
+    if (riff.fits())
+    {
+        // Der Amp spielt das Riff nur neu, wenn sich Amp, Riff oder Eingang geändert haben
+        const auto key = choice.s.amp.getFullPathName() + "|" + juce::String (riff.number) + "|" + juce::String (pIn->load(), 1) + "|" + juce::String ((int) what);
+        if (key != choice.riffKey)
+            if (const auto p = lupe::Finder::play (choice.s.amp, riffAtAmp(), what, {}); p.ok) { choice.riff = p.level; choice.riffKey = key; }
+        choice.exact = key == choice.riffKey;
+    }
+    if (ref.print.ok) choice.eq = lupe::Finder::missing (ref.print.shape(), choice.shape(), what, choice.exact);
+    updateMatch();
+}
+
+bool LupeAudioProcessor::finishRiff()
+{
+    double rate = sr;
+    auto x = irtools::resample (take.take (rate), rate / lupe::rate);
+    auto notes = lupe::makeNotes (x.data(), (int) x.size());
+    if (notes.empty()) return false;
+    riff.dry = std::move (x); riff.notes = std::move (notes); riff.number = ++riffCount;
+    riff.match = lupe::sameNotes (riff.notes, ref.notes);
+
+    // Aufheben, damit es beim nächsten Öffnen des Projekts noch da ist; die ältesten räumt die Lupe weg
+    auto dir = riffFolder(); dir.createDirectory();
+    auto old = dir.findChildFiles (juce::File::findFiles, false, "*.flac");
+    if (old.size() > 60)
+    {
+        std::sort (old.begin(), old.end(), [] (const juce::File& a, const juce::File& b) { return a.getLastModificationTime() < b.getLastModificationTime(); });
+        for (int i = 0; i < old.size() - 60; ++i) old[i].deleteFile();
+    }
+    riff.file = dir.getChildFile ("Riff-" + juce::Time::getCurrentTime().formatted ("%Y%m%d-%H%M%S") + "-" + juce::String::toHexString (juce::Random::getSystemRandom().nextInt (0xffff)) + ".flac");
+    bool ok = false;
+    if (auto os = riff.file.createOutputStream())
+    {
+        juce::FlacAudioFormat fmt;
+        if (std::unique_ptr<juce::AudioFormatWriter> w (fmt.createWriterFor (os.get(), lupe::rate, 1, 24, {}, 5)); w != nullptr)
+        {
+            os.release();
+            const float* d = riff.dry.data();
+            ok = w->writeFromFloatArrays (&d, 1, (int) riff.dry.size());
+        }
+    }
+    if (! ok) riff.file = juce::File();
+    if (riff.fits()) setParam ("match", 100.0f);                     // jetzt ist der Unterschied verlässlich
+    compare();
+    changed();
+    return true;
+}
+
+bool LupeAudioProcessor::loadRiff (const juce::File& f)
+{
+    riff = {};
+    juce::FlacAudioFormat fmt;
+    std::unique_ptr<juce::AudioFormatReader> r (f.existsAsFile() ? fmt.createReaderFor (f.createInputStream().release(), true) : nullptr);
+    if (r == nullptr || r->lengthInSamples < 48000 || r->lengthInSamples > 48000 * 30 || std::abs (r->sampleRate - lupe::rate) > 1.0) return false;
+    juce::AudioBuffer<float> b (1, (int) r->lengthInSamples);
+    if (! r->read (&b, 0, b.getNumSamples(), 0, true, false)) return false;
+    riff.dry.assign (b.getReadPointer (0), b.getReadPointer (0) + b.getNumSamples());
+    riff.notes = lupe::makeNotes (riff.dry.data(), (int) riff.dry.size());
+    riff.match = lupe::sameNotes (riff.notes, ref.notes);
+    riff.file = f; riff.number = ++riffCount;
+    return true;
+}
+
+void LupeAudioProcessor::dropRiff()
+{
+    take.cancel();
+    if (riff.dry.empty()) return;
+    const bool was = riff.fits();
+    riff = {};
+    if (was && juce::approximatelyEqual (value ("match"), 100.0f)) setParam ("match", 35.0f);
+    compare();
     changed();
 }
 
@@ -153,7 +286,9 @@ juce::String LupeAudioProcessor::startSearch()
     if (j.amps.empty()) return amps.isScanning() ? u ("Deine Amps werden noch gemessen, einen Moment bitte") : u ("Wähle erst den Ordner mit deinen Amp-Profilen");
     if (j.boxes.empty()) return boxes.isScanning() ? u ("Deine Boxen werden noch gelesen, einen Moment bitte") : u ("Wähle erst den Ordner mit deinen Boxen-IRs");
 
-    j.print = ref.print; j.gain = ref.gain();
+    j.print = ref.print; j.gain = ref.gain(); j.what = what;
+    j.estimated = ref.estimated; j.gainByHand = ref.wanted >= 0;
+    if (riff.fits()) j.riff = riffAtAmp();
     finder.start (std::move (j));
     return {};
 }
@@ -171,8 +306,7 @@ bool LupeAudioProcessor::choose (const lupe::Suggestion& s)
     boxIr = irtools::resample (ir, r / lupe::rate);
     choice.loaded = true; choice.s = s; choice.error = {};
     choice.heard = withOwnPlaying (s);
-    if (ref.print.ok) choice.eq = lupe::Finder::missing (ref.print.shape(), s.shape());
-    updateMatch();
+    compare();
     {
         const juce::SpinLock::ScopedLockType sl (ampLock);
         std::swap (amp, fresh);
@@ -194,8 +328,8 @@ irtools::Curve LupeAudioProcessor::withOwnPlaying (const lupe::Suggestion& s) co
     std::vector<float> x (p.getReadPointer (0) + p.getNumSamples() - n, p.getReadPointer (0) + p.getNumSamples());
     const float g = juce::Decibels::decibelsToGain (pIn->load());
     for (float& v : x) v *= g;
-    irtools::Curve c {};
-    return lupe::Finder::play (s.amp, irtools::resample (x, sr / lupe::rate), c, {}) ? c : s.level;
+    const auto r = lupe::Finder::play (s.amp, irtools::resample (x, sr / lupe::rate), what, {});
+    return r.ok ? r.level : s.level;
 }
 
 mic::Series LupeAudioProcessor::series() const
@@ -269,16 +403,35 @@ juce::String LupeAudioProcessor::save (const juce::String& name, juce::String& e
             p.setProperty ("id", id, nullptr); p.setProperty ("value", v, nullptr);
             t.appendChild (p, nullptr);
         }
-        t.setProperty ("pathA", path.getFullPathName(), nullptr);
-        t.setProperty ("pathB", juce::String(), nullptr);
+        if (path != juce::File())
+        {
+            t.setProperty ("pathA", path.getFullPathName(), nullptr);
+            t.setProperty ("pathB", juce::String(), nullptr);
+        }
         juce::MemoryBlock mb;
         if (auto xml = t.createXml()) copyXmlToBinary (*xml, mb);
         const auto dir = kb::PresetBar::rootFolder().getChildFile (device);
         return dir.createDirectory().wasOk() && dir.getChildFile (clean + ".kbpreset").replaceWithData (mb.getData(), mb.getSize());
     };
-    const bool ok = preset ("Duo", choice.s.amp, { { "blend", 0.0f }, { "in", value ("in") }, { "gate", value ("gate") } })
+    bool ok = preset ("Duo", choice.s.amp, { { "blend", 0.0f }, { "in", value ("in") }, { "gate", value ("gate") } })
                  && preset ("Box", wav, { { "blend", 0.0f }, { "lowcut", value ("lowcut") }, { "highcut", value ("highcut") } });
+    const float em = value ("echomix"), hm = value ("hallmix");
+    if (em >= 0.5f)
+        ok = preset ("Echo", {}, { { "time", value ("echotime") }, { "sync", 0.0f }, { "division", 0.0f }, { "heads", 0.0f }, { "feedback", value ("echorep") }, { "age", room::echoAge },
+                                   { "drive", room::echoDrive }, { "tone", room::echoTone }, { "mix", em }, { "stereo", 0.0f }, { "send", 0.0f } }) && ok;
+    if (hm >= 0.5f)
+        ok = preset ("Platte", {}, { { "decay", value ("halltime") }, { "predelay", room::hallPre }, { "damping", room::hallDamping }, { "lowcut", room::hallLowCut }, { "width", room::hallWidth },
+                                     { "modulation", room::hallMod }, { "on", 1.0f }, { "mix", hm } }) && ok;
+    if (em >= 0.5f || hm >= 0.5f)                    // im Kanalzug sitzt beides im Modul Raum, dort mit Federhall
+        ok = preset ("Raum", {}, { { "d_on", 0.0f }, { "e_on", em >= 0.5f ? 1.0f : 0.0f }, { "e_time", value ("echotime") }, { "e_sync", 0.0f }, { "e_fb", juce::jmin (90.0f, value ("echorep") * room::raumFeedback) },
+                                   { "e_tone", 45.0f }, { "e_wow", 15.0f }, { "e_mix", juce::jmin (100.0f, em * room::raumEcho) }, { "e_pp", 0.0f }, { "s_on", hm >= 0.5f ? 1.0f : 0.0f }, { "s_dwell", 25.0f },
+                                   { "s_decay", juce::jlimit (0.5f, 5.0f, value ("halltime")) }, { "s_tone", 45.0f }, { "s_mix", juce::jmin (100.0f, 100.0f * room::raumHall * std::tan (juce::jmin (90.0f, hm) * 0.01f * juce::MathConstants<float>::halfPi)) }, { "out", 0.0f } }) && ok;
     if (! ok) { error = "Die Box ist gesichert, aber die Presets nicht"; return {}; }
+    {
+        auto& r = IrLibrary::ratings();
+        r.reload();
+        if (r.get (wav).isEmpty()) r.set (wav, 0, u ("Für ") + choice.s.ampName + (ref.recording.isOpen() ? u (", nach ") + ref.recording.file.getFileNameWithoutExtension() : juce::String()));
+    }
     if (boxes.getRoot().isDirectory()) boxes.scan (boxes.getRoot());
     return clean;
 }
@@ -291,7 +444,7 @@ void LupeAudioProcessor::setLoop (bool on)
     {
         auto p = recorder.latest();
         ownLoop = p.getNumSamples() > 0;
-        if (! ownLoop) p = live::testGuitar (sr);
+        if (! ownLoop) p = what == lupe::bass ? live::testBass (sr) : live::testGuitar (sr);
         std::vector<float> fresh (p.getReadPointer (0), p.getReadPointer (0) + p.getNumSamples());
         const int f = juce::jmin ((int) (0.01 * sr), (int) fresh.size() / 2);
         for (int i = 0; i < f; ++i) { const float g = (float) i / (float) f; fresh[(size_t) i] *= g; fresh[fresh.size() - 1 - (size_t) i] *= g; }
@@ -348,6 +501,10 @@ void LupeAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     init (smLoop, looping.load() ? 1.0f : 0.0f);
     init (smRef, hearing.load() ? 1.0f : 0.0f);
     const float m = value ("match") * 0.01f;
+    echo.prepare (sr); hall.prepare (sr);
+    echo.setTime (pEchoTime->load()); echo.setFeedback (pEchoRep->load()); hall.setTime (pHallTime->load());
+    init (smEcho, pEchoMix->load() * 0.01f);
+    init (smDry, std::cos (pHallMix->load() * 0.01f * juce::MathConstants<float>::halfPi)); init (smWet, std::sin (pHallMix->load() * 0.01f * juce::MathConstants<float>::halfPi));
     init (smNorm, active ? gain0 * std::pow (gain1 / gain0, m) : 1.0f, 0.04);
     for (auto& s : cutState) s.reset();
     cutNow = { -1, -1 };
@@ -367,6 +524,10 @@ void LupeAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     const float* inR = inCh > 1 ? buffer.getReadPointer (1) : nullptr;
     const bool loopOn = looping.load(), refOn = hearing.load(), on = active.load();
     if (! loopOn && ! refOn) recorder.feed (L, inR != nullptr ? inR : L, total);
+    if (! loopOn) take.feed (L, inR != nullptr ? inR : L, total);
+    echo.setTime (pEchoTime->load()); echo.setFeedback (pEchoRep->load()); hall.setTime (pHallTime->load());
+    smEcho.setTargetValue (pEchoMix->load() * 0.01f);
+    smDry.setTargetValue (std::cos (pHallMix->load() * 0.01f * juce::MathConstants<float>::halfPi)); smWet.setTargetValue (std::sin (pHallMix->load() * 0.01f * juce::MathConstants<float>::halfPi));
 
     const float match = pMatch->load() * 0.01f, g0 = gain0.load(), g1 = gain1.load();
     smIn.setTargetValue (juce::Decibels::decibelsToGain (pIn->load()));
@@ -430,7 +591,12 @@ void LupeAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
                 gateGain += (t - gateGain) * (t > gateGain ? gainAtt : gainRel);
                 g = gateGain;
             }
-            float l = work[(size_t) i] * g, r = l;
+            // Echo und Hall liegen hinter der Box, wie im Studio
+            const float m = work[(size_t) i] * g, e = m + smEcho.getNextValue() * echo.process (m);
+            float hl, hr;
+            hall.process (e, hl, hr);
+            const float dg = smDry.getNextValue(), wg = smWet.getNextValue();
+            float l = e * dg + hl * wg, r = e * dg + hr * wg;
             if (const float rp = smRef.getNextValue(); rp > 0.0f)
             {
                 float a = 0, b = 0;
@@ -465,12 +631,14 @@ void LupeAudioProcessor::getStateInformation (juce::MemoryBlock& dest)
     auto t = apvts.copyState();
     t.setProperty ("vorbild", ref.recording.file.getFullPathName(), nullptr);
     t.setProperty ("start", ref.start, nullptr); t.setProperty ("laenge", ref.length, nullptr);
+    t.setProperty ("instrument", (int) what, nullptr); t.setProperty ("raumFolgt", roomFollows, nullptr);
+    t.setProperty ("riff", riff.file.getFullPathName(), nullptr);
     t.setProperty ("quelle", (int) ref.source, nullptr); t.setProperty ("zerre", ref.wanted, nullptr);
     t.setProperty ("amp", choice.s.amp.getFullPathName(), nullptr);
     t.setProperty ("box", choice.s.box.getFullPathName(), nullptr);
     if (choice.s.amp != juce::File())
     {
-        t.setProperty ("angleichung", pack (choice.eq), nullptr);
+        t.setProperty ("angleichung", pack (choice.eq), nullptr); t.setProperty ("ohneBox", choice.s.direct, nullptr);
         t.setProperty ("ampPegel", pack (choice.s.level), nullptr);
         t.setProperty ("gehoert", pack (choice.heard), nullptr);
         t.setProperty ("boxKurve", pack (choice.s.boxCurve), nullptr);
@@ -501,8 +669,12 @@ void LupeAudioProcessor::setStateInformation (const void* data, int size)
         ref.start = std::isfinite (start) ? juce::jlimit (0.0, juce::jmax (0.0, all - ref.length), start) : 0.0;
         ref.source = (lupe::Source) juce::jlimit (0, (int) lupe::numSources - 1, (int) t.getProperty ("quelle", 0));
     }
-    choice = {};
+    choice = {}; riff = {}; take.cancel();
+    what = (int) t.getProperty ("instrument", 0) == 1 ? lupe::bass : lupe::guitar;
+    roomFollows = false;                             // die Regler stehen schon richtig
+    if (t.getProperty ("riff").toString().isNotEmpty()) loadRiff (juce::File (t.getProperty ("riff").toString()));
     readReference();
+    roomFollows = t.getProperty ("raumFolgt", true);
 
     lupe::Suggestion s;
     s.amp = juce::File (t.getProperty ("amp").toString());
@@ -512,6 +684,7 @@ void LupeAudioProcessor::setStateInformation (const void* data, int size)
         s.ampName = s.amp.getFileNameWithoutExtension();
         s.total = s.tone = t.getProperty ("treffer", 0.0f); s.gain = t.getProperty ("ampZerre", 0.0f);
         s.ampInfo = juce::String (kompass::gainName (s.gain));
+        s.direct = t.getProperty ("ohneBox", false);
         unpack (t.getProperty ("ampPegel").toString(), s.level);
         unpack (t.getProperty ("boxKurve").toString(), s.boxCurve);
         if (choose (s))

@@ -58,32 +58,44 @@ inline juce::AudioBuffer<float> PhraseRecorder::latest() const
     return b;
 }
 
-// Gezupfte Saiten (Karplus-Strong): zwei Akkorde und eine Melodie, Spitze −12 dBFS
-inline juce::AudioBuffer<float> testGuitar (double sr)
+// Gezupfte Saiten (Karplus-Strong), Spitze −12 dBFS
+struct Pluck { double at, freq, length; float amp; };
+inline juce::AudioBuffer<float> testStrings (double sr, const std::vector<Pluck>& notes, float damping)
 {
     juce::AudioBuffer<float> b (1, (int) (6.0 * sr)); b.clear();
     juce::Random rnd (7);
-    auto pluck = [&] (double at, double f, double len, float amp)
+    for (auto& p : notes)
     {
-        std::vector<float> d ((size_t) juce::jmax (2, (int) std::round (sr / f)));
+        std::vector<float> d ((size_t) juce::jmax (2, (int) std::round (sr / p.freq)));
         for (auto& v : d) v = rnd.nextFloat() * 2.0f - 1.0f;
         float prev = 0; size_t j = 0;
-        const int start = (int) (at * sr), n = juce::jmin ((int) (len * sr), b.getNumSamples() - start);
+        const int start = (int) (p.at * sr), n = juce::jmin ((int) (p.length * sr), b.getNumSamples() - start);
         for (int i = 0; i < n; ++i)
         {
-            const float c = d[j]; d[j] = 0.4985f * (c + prev); prev = c;
+            const float c = d[j]; d[j] = damping * (c + prev); prev = c;
             if (++j >= d.size()) j = 0;
-            b.addSample (0, start + i, amp * c * juce::jmin (1.0f, (float) (n - i) / 400.0f));
+            b.addSample (0, start + i, p.amp * c * juce::jmin (1.0f, (float) (n - i) / 400.0f));
         }
-    };
-    const double chordA[] = { 110.0, 164.8, 220.0, 261.6, 329.6 }, chordD[] = { 146.8, 220.0, 293.7, 349.2 };
-    int k = 0;
-    for (double f : chordA) { pluck (0.02 + 0.012 * k, f, 1.4, 0.5f); pluck (0.76 + 0.010 * k++, f, 0.7, 0.45f); }
-    k = 0;
-    for (double f : chordD) { pluck (1.50 + 0.012 * k, f, 1.4, 0.5f); pluck (2.24 + 0.010 * k++, f, 0.7, 0.45f); }
-    const double tune[] = { 440.0, 523.3, 587.3, 659.3, 587.3, 523.3, 440.0, 392.0, 440.0 };
-    for (k = 0; k < 9; ++k) pluck (3.0 + 0.33 * k, tune[k], k == 8 ? 0.36 : 0.45, 0.8f);
+    }
     b.applyGain (0.25f / juce::jmax (1.0e-6f, b.getMagnitude (0, b.getNumSamples())));
     return b;
+}
+inline juce::AudioBuffer<float> testGuitar (double sr)               // zwei Akkorde und eine Melodie
+{
+    std::vector<Pluck> n;
+    int k = 0;
+    for (double f : { 110.0, 164.8, 220.0, 261.6, 329.6 }) { n.push_back ({ 0.02 + 0.012 * k, f, 1.4, 0.5f }); n.push_back ({ 0.76 + 0.010 * k++, f, 0.7, 0.45f }); }
+    k = 0;
+    for (double f : { 146.8, 220.0, 293.7, 349.2 }) { n.push_back ({ 1.50 + 0.012 * k, f, 1.4, 0.5f }); n.push_back ({ 2.24 + 0.010 * k++, f, 0.7, 0.45f }); }
+    k = 0;
+    for (double f : { 440.0, 523.3, 587.3, 659.3, 587.3, 523.3, 440.0, 392.0, 440.0 }) { n.push_back ({ 3.0 + 0.33 * k, f, k == 8 ? 0.36 : 0.45, 0.8f }); ++k; }
+    return testStrings (sr, n, 0.4985f);
+}
+inline juce::AudioBuffer<float> testBass (double sr)                 // eine laufende Achtelfigur
+{
+    std::vector<Pluck> n;
+    int k = 0;
+    for (double f : { 55.0, 55.0, 82.4, 110.0, 98.0, 82.4, 65.4, 61.7, 73.4, 73.4, 110.0, 146.8, 130.8, 110.0, 41.2, 49.0 }) { n.push_back ({ 0.02 + 0.37 * k, f, k % 3 == 2 ? 0.22 : 0.36, k % 4 == 0 ? 0.8f : 0.62f }); ++k; }
+    return testStrings (sr, n, 0.4992f);
 }
 } // namespace live

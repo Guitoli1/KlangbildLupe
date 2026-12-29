@@ -154,11 +154,13 @@ void CurveView::paint (juce::Graphics& g)
 {
     panel (g, getLocalBounds().toFloat());
     const auto r = getLocalBounds().toFloat().reduced (12.0f, 10.0f).withTrimmedBottom (14.0f).withTrimmedLeft (24.0f);
-    auto xFor = [&] (double f) { return r.getX() + r.getWidth() * (float) (std::log (f / 60.0) / std::log (200.0)); };
+    const double low = proc.getInstrument() == bass ? 35.0 : 60.0;
+    auto xFor = [&] (double f) { return r.getX() + r.getWidth() * (float) (std::log (f / low) / std::log (12000.0 / low)); };
     auto yFor = [&] (float db) { return r.getY() + r.getHeight() * (15.0f - db) / 45.0f; };
     g.setFont (lnf.labelFontRegular (12.0f));
-    for (auto [f, t] : { std::pair { 100.0, "100" }, { 200.0, "200" }, { 500.0, "500" }, { 1000.0, "1k" }, { 2000.0, "2k" }, { 5000.0, "5k" }, { 10000.0, "10k" } })
+    for (auto [f, t] : { std::pair { 50.0, "50" }, { 100.0, "100" }, { 200.0, "200" }, { 500.0, "500" }, { 1000.0, "1k" }, { 2000.0, "2k" }, { 5000.0, "5k" }, { 10000.0, "10k" } })
     {
+        if (f < low) continue;
         g.setColour (cream.withAlpha (0.10f)); g.drawVerticalLine ((int) xFor (f), r.getY(), r.getBottom());
         g.setColour (cream.withAlpha (0.5f)); g.drawText (t, juce::Rectangle<float> (40, 14).withCentre ({ xFor (f), r.getBottom() + 9.0f }), juce::Justification::centred);
     }
@@ -176,23 +178,29 @@ void CurveView::paint (juce::Graphics& g)
         for (int i = 0; i < irtools::numPoints; ++i)
         {
             const double f = irtools::pointFreq (i);
-            if (f < 57 || f > 12600) continue;
+            if (f < low * 0.95 || f > 12600) continue;
             if (std::exchange (first, false)) p.startNewSubPath (xFor (f), yFor (c[(size_t) i])); else p.lineTo (xFor (f), yFor (c[(size_t) i]));
         }
         return p;
     };
-    auto level = [] (irtools::Curve c) { c = smoothed (c, 2); const float m = irtools::bandMean (c, 100, 5000); for (float& v : c) v -= m; return c; };
+    float drop = 0;                                                  // Bass ragt unten weit heraus: alle Kurven gleich weit nach unten
+    auto level = [&drop] (irtools::Curve c) { c = smoothed (c, 2); const float m = irtools::bandMean (c, 100, 5000) + drop; for (float& v : c) v -= m; return c; };
+    if (proc.getInstrument() == bass && (ref.print.ok || ch.loaded))
+    {
+        const auto c = level (ref.print.ok ? ref.print.shape() : ch.shape());
+        drop = juce::jmax (0.0f, *std::max_element (c.begin(), c.end()) - 11.0f);
+    }
     if (ref.print.ok)
     {
         // Mit Vorschlag: um den Einfluss der gespielten Noten bereinigt, so wie auch verglichen wird
-        const auto p = path (level (ch.loaded ? Finder::comparable (ref.print.shape(), ch.s.shape()) : ref.print.shape()));
+        const auto p = path (level (ch.loaded ? Finder::comparable (ref.print.shape(), ch.shape(), proc.getInstrument(), ch.exact) : ref.print.shape()));
         auto fill = p; fill.lineTo (r.getRight() + 20.0f, r.getBottom() + 20.0f); fill.lineTo (r.getX() - 20.0f, r.getBottom() + 20.0f); fill.closeSubPath();
         g.setColour (colourWanted.withAlpha (0.10f)); g.fillPath (fill);
         g.setColour (colourWanted); g.strokePath (p, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved));
     }
     if (ch.loaded)
     {
-        auto c = ch.s.shape();
+        auto c = ch.shape();
         const float m = proc.value ("match") * 0.01f;
         if (m > 0.02f)
         {
@@ -217,5 +225,10 @@ void CurveView::paint (juce::Graphics& g)
     legend ("VORBILD", colourWanted, ref.print.ok);
     legend ("DEIN KLANG", colourFound, ch.loaded);
     legend ("OHNE ANGLEICHUNG", colourFound.withAlpha (0.5f), ch.loaded && proc.value ("match") > 2.0f);
+    if (ch.exact)
+    {
+        g.setColour (juce::Colour (0xff9ddc62)); g.setFont (lnf.labelFont (12.0f, 0.08f));
+        g.drawText (u ("TON FÜR TON MIT DEINEM RIFF VERGLICHEN"), r.withHeight (14.0f).translated (-8.0f, 4.0f), juce::Justification::centredRight);
+    }
 }
 } // namespace lupe

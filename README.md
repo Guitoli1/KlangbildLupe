@@ -1,8 +1,8 @@
 # Klangbild Lupe
 
-Der **Klang-Finder**: Zieh eine Aufnahme hinein, deren Gitarrenklang dir gefällt. Klangbild Lupe hört sie sich an, probiert deine
+Der **Klang-Finder**: Zieh eine Aufnahme hinein, deren Gitarren- oder Bassklang dir gefällt. Klangbild Lupe hört sie sich an, probiert deine
 eigenen Amp-Profile (NAM) und Boxen-IRs durch und schlägt die Kombinationen vor, die dem Vorbild am nächsten kommen. Den Rest
-gleicht ein feiner EQ an. Audio Unit für Logic Pro (außerdem VST3 und Standalone), gebaut mit [JUCE](https://juce.com).
+gleicht ein feiner EQ an, auch Echo und Hall hört sie heraus. Spielst du das Riff nach, gleicht sie Ton für Ton auf deine Gitarre an. Audio Unit für Logic Pro (außerdem VST3 und Standalone), gebaut mit [JUCE](https://juce.com).
 
 ![Klangbild Lupe](docs/screenshot.png)
 
@@ -11,23 +11,28 @@ gleicht ein feiner EQ an. Audio Unit für Logic Pro (außerdem VST3 und Standalo
 | Schritt | Was passiert |
 |---|---|
 | **1 Vorbild** | Aufnahme laden oder hineinziehen, dann den Ausschnitt in der Wellenform verschieben (2 bis 20 Sekunden). Am besten eine Stelle, an der die Gitarre allein spielt. *Nur links/rechts* hilft bei zwei Gitarren im Stereobild, *Nur die Seiten* blendet aus, was in der Mitte liegt (Gesang, Bass, große Trommel) |
+| **Gitarre / Bass** | Mit *Bass* vergleicht die Lupe mit einer Bassphrase und schlägt Amps auch ganz ohne Box vor, wie direkt aus der DI-Box |
 | **Zerre** | Wie stark das Vorbild zerrt, wird geschätzt. Liegt die Schätzung daneben: Schieber ziehen und noch einmal suchen. Doppelklick holt die Schätzung zurück |
 | **2 Suchen** | Beim ersten Mal hört die Lupe jeden Amp einmal mit einer eingebauten Gitarrenphrase an und merkt sich das Ergebnis. Danach ist die Suche sofort fertig. Die wahrscheinlichsten Amps kommen zuerst dran |
 | **3 Vorschläge** | Klick lädt Amp und Box sofort, einfach dazu spielen. Rechtsklick zeigt weitere Boxen zum selben Amp |
 | **Angleichen** | Rückt den Klang mit einem feinen EQ an das Vorbild heran, stufenlos von 0 % (Amp und Box pur) bis 100 %. Die Vorgabe von 35 % ist bewusst zurückhaltend: Ein Teil des Unterschieds kommt immer von den gespielten Noten |
+| **Riff einspielen** | Spiel die Stelle aus dem Vorbild mit deiner Gitarre nach. Die Aufnahme beginnt mit dem ersten Ton und endet nach einer kurzen Pause. Die Lupe prüft, ob es dieselben Töne sind, und vergleicht dann direkt: Was noch anders klingt, liegt an Gitarre, Amp und Box und wird ausgeglichen. Such danach noch einmal, dann hören die 40 besten Amps dein Riff |
+| **Echo und Hall** | Was im Vorbild davon zu hören ist, stellt die Lupe selbst ein: Echozeit, Wiederholungen, Hallzeit und wie laut beides ist. Du kannst nachregeln, *Erkennen* holt das Gehörte zurück |
 | **Vorbild hören / Hörprobe** | Schaltet zwischen dem Vorbild und deinen eigenen Takten in Schleife um, beides gleich laut |
-| **Klang sichern** | Schreibt die Box samt Angleichung als IR (Ordner *Klangbild Lupe* in deiner IR-Sammlung) und legt Presets für **Klangbild Duo** und **Klangbild Box** an. Im Kanalzug findest du sie in den Modulen Duo und Box |
+| **Klang sichern** | Schreibt die Box samt Angleichung als IR (Ordner *Klangbild Lupe* in deiner IR-Sammlung) und legt Presets für **Klangbild Duo** und **Klangbild Box** an. Im Kanalzug findest du sie in den Modulen Duo und Box. Mit Echo oder Hall kommen Presets für **Klangbild Echo**, **Klangbild Platte** und das Modul **Raum** dazu |
+| **Sterne und Notizen** | Rechtsklick auf einen Vorschlag: Amp und Box bekommen bis zu fünf Sterne und eine kurze Notiz, sichtbar in allen Klangbild-Karten |
 
 ### Tipps
 - Verglichen wird der Klang, nicht das Gespielte: Ob tiefe Akkorde oder hohe Einzeltöne, rechnet die Lupe weitgehend heraus.
-- Wie deine Gitarre klingt, weiß die Lupe nicht. Mit *Eingang* und *Angleichen* passt du den Vorschlag an deine Gitarre und deinen Anschlag an.
+- Wie deine Gitarre klingt, weiß die Lupe erst, wenn du das Riff nachspielst. Im Test hat sich der Abstand zum Vorbild damit mehr als halbiert. Es muss nicht perfekt sein und nicht im selben Tempo, nur dieselben Töne enthalten.
+- Ohne Riff hilft *Eingang*, den Vorschlag an deinen Anschlag anzupassen.
 - Die Prozentzahl ist eine Schätzung. Hör dir ruhig die ersten fünf Vorschläge an.
-- Hall, Echo und Modulation gehören nicht zum Amp. Die Lupe kann sie nicht nachbauen, dafür gibt es Raum, Echo, Platte und Chorus.
+- Die Echozeit trifft die Lupe auf wenige Millisekunden, die Hallzeit nur ungefähr. Am besten klappt beides, wenn das Instrument allein spielt. Programmierte Drums im Hintergrund können ein Echo vortäuschen, dann *Anteil* auf null drehen. Modulation (Chorus, Phaser, Tremolo) erkennt sie nicht.
 - Ordner, Messungen und ausgeblendete Dateien sind dieselben wie in Klangbild Kompass und Klangbild Atlas. Neue Profile misst die Lupe beim ersten Mal selbst.
-- Die Aufnahme bleibt, wo sie ist. Das Projekt merkt sich nur den Pfad, den Ausschnitt und den gewählten Klang.
+- Die Aufnahme bleibt, wo sie ist. Das Projekt merkt sich nur den Pfad, den Ausschnitt und den gewählten Klang. Deine Riffs liegen neben den Messungen der Sammlung, aufgehoben werden die letzten 60.
 
 ### Signalweg in Logic
-Gitarrenspur → Klangbild Kalibrator → **Klangbild Lupe** → Klangbild Raum oder Platte
+Gitarrenspur → Klangbild Kalibrator → **Klangbild Lupe**
 
 Die Lupe ersetzt Amp und Box. Hast du deinen Klang gefunden, kannst du ihn sichern und mit Duo und Box oder im Kanalzug weiterspielen.
 

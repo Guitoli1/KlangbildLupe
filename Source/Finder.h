@@ -1,8 +1,8 @@
 #pragma once
 
 // Klang-Finder: vergleicht eine Aufnahme mit allen Amp-Profilen und Boxen-IRs der eigenen Sammlung.
-// Jeder Amp spielt dafür einmal im Hintergrund dieselbe Gitarrenphrase, das Ergebnis bleibt gespeichert;
-// die Boxen werden danach nur noch dazugerechnet.
+// Jeder Amp spielt dafür einmal im Hintergrund dieselbe Gitarren- oder Bassphrase, das Ergebnis bleibt gespeichert;
+// die Boxen werden danach nur noch dazugerechnet. Gibt es ein nachgespieltes Riff, hören die besten Amps auch dieses.
 
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "NamLibrary.h"
@@ -34,11 +34,12 @@ juce::AudioFormatManager& formats();
 juce::String readablePatterns();
 
 // Zerre auf der Skala von Klangbild Kompass (0 = sauber … 100 = High-Gain), geschätzt aus dem Verhalten
-float estimateGain (const Print&);
+float estimateGain (const Print&, Instrument);
 
 struct Suggestion
 {
-    juce::File amp, box;                                             // box leer: Im Profil steckt schon eine
+    juce::File amp, box;                                             // box leer: Im Profil steckt schon eine, oder direct
+    bool direct = false;                                             // ganz ohne Box, wie aus der DI-Box (nur Bass)
     juce::String ampName, boxName, ampInfo, boxInfo;
     float gain = 0, tone = 99, total = 99;                           // tone = Abweichung im Klang in dB
     irtools::Curve level {}, boxCurve {};                            // Amp mit der Phrase (absolut), Box
@@ -48,17 +49,18 @@ struct Suggestion
 
 // Die Handschrift der Noten aus einem Klangunterschied herausrechnen: Was davon kommt nur daher, dass das Vorbild
 // andere Töne spielt als die eingebaute Phrase? tone = Unterschied in dB, der einem anderen Klang zuzutrauen ist.
-inline float noteShare (int pattern, float tone) { return patternVariance[pattern] / (patternVariance[pattern] + tone * tone); }
-constexpr float toneOfStrangers = 3.0f, toneOfSuggestion = 1.5f;     // beim Suchen; beim Angleichen eines schon passenden Vorschlags
-inline irtools::Curve withoutNotes (const irtools::Curve& difference, float tone)
+inline float noteShare (const NotePatterns& n, int pattern, float tone) { return n.variance[pattern] / (n.variance[pattern] + tone * tone); }
+constexpr float toneOfStrangers = 2.2f, toneOfSuggestion = 1.5f;     // beim Suchen; beim Angleichen eines schon passenden Vorschlags
+inline irtools::Curve withoutNotes (const irtools::Curve& difference, float tone, Instrument what)
 {
+    const auto& notes = notePatterns (what);
     auto r = difference;
     for (int p = 0; p < numPatterns; ++p)
     {
         float s = 0;
-        for (size_t i = 0; i < r.size(); ++i) s += patternProbe[p][i] * difference[i];
-        s *= noteShare (p, tone);
-        for (size_t i = 0; i < r.size(); ++i) r[i] -= s * patternShape[p][i];
+        for (size_t i = 0; i < r.size(); ++i) s += notes.probe[p][i] * difference[i];
+        s *= noteShare (notes, p, tone);
+        for (size_t i = 0; i < r.size(); ++i) r[i] -= s * notes.shape[p][i];
     }
     return r;
 }
@@ -68,14 +70,15 @@ class SoundCache
 {
 public:
     static SoundCache& get() { static SoundCache c; return c; }
-    bool find (const juce::File&, irtools::Curve&);
-    void add (const juce::File&, const irtools::Curve&);
+    bool find (const juce::File&, Instrument, irtools::Curve&);
+    void add (const juce::File&, Instrument, const irtools::Curve&);
     void save();
 private:
     SoundCache() { load(); }
     void load();
+    static juce::String key (const juce::File& f, Instrument what) { return kompass::Cache::key (f) + (what == bass ? "|Bass" : ""); }
     static juce::File file() { return kompass::Cache::folder().getChildFile ("Lupe-Klaenge.bin"); }
-    static constexpr int magic = 0x4b4c0001;                         // letzte Stellen: Fassung der Phrase
+    static constexpr int magic = 0x4b4c0002;                         // letzte Stellen: Fassung der Phrase
     juce::CriticalSection lock;
     std::map<juce::String, irtools::Curve> items;
     bool dirty = false;
@@ -103,6 +106,10 @@ public:
     {
         Print print;                                                 // Vorbild
         float gain = 50;                                             // gewünschte Zerre
+        Instrument what = guitar;
+        std::vector<float> riff;                                     // dieselben Töne trocken nachgespielt, wie sie in den Amp gehen; leer = keins
+        float estimated = 50;                                        // Zerre des Vorbilds, mit denselben Bäumen geschätzt wie gleich beim Riff
+        bool gainByHand = false;
         std::vector<kompass::EntryPtr> amps;
         std::vector<std::shared_ptr<const IrEntry>> boxes;
     };
@@ -112,28 +119,30 @@ public:
     std::vector<Suggestion> results() const { const juce::ScopedLock sl (lock); return best; }
     // Weitere Boxen für einen Amp, die besten zuerst
     std::vector<Suggestion> otherBoxes (const Suggestion&, int count) const;
-    std::atomic<int> version { 0 }, done { 0 }, total { 0 };
+    std::atomic<int> version { 0 }, done { 0 }, total { 0 }, numAmps { 0 };      // hinter numAmps kommt der Durchgang mit dem Riff
 
     static constexpr int maxResults = 12;
     static constexpr float phraseLevel = -24.0f;                     // üblicher Spielpegel am Amp-Eingang
-    static bool play (const juce::File& amp, const std::vector<float>& phrase, irtools::Curve& level, const std::function<bool()>& stop);
-    // Abweichung in dB, um die Noten bereinigt; alle Kurven schon geglättet
-    static float toneError (const irtools::Curve& wanted, const irtools::Curve& amp, const irtools::Curve& box);
+    static constexpr int riffAmps = 40;                              // so viele hören das Riff
+    static Print play (const juce::File& amp, const std::vector<float>& phrase, Instrument, const std::function<bool()>& stop);
+    // Abweichung in dB; bei anderen Noten um deren Einfluss bereinigt; alle Kurven schon geglättet
+    static float toneError (const irtools::Curve& wanted, const irtools::Curve& amp, const irtools::Curve& box, Instrument, bool sameNotes = false);
     // Vorbild, wie es mit den Noten der eingebauten Phrase klänge, verglichen mit have
-    static irtools::Curve comparable (const irtools::Curve& wanted, const irtools::Curve& have);
+    static irtools::Curve comparable (const irtools::Curve& wanted, const irtools::Curve& have, Instrument, bool sameNotes = false);
     // Was have zum Vorbild noch fehlt, geglättet und begrenzt
-    static irtools::Curve missing (const irtools::Curve& wanted, const irtools::Curve& have);
-    static float plainError (const irtools::Curve& wanted, const irtools::Curve& have);
+    static irtools::Curve missing (const irtools::Curve& wanted, const irtools::Curve& have, Instrument, bool sameNotes = false);
+    static float plainError (const irtools::Curve& wanted, const irtools::Curve& have, Instrument);
 
 private:
     void run() override;
-    void judge (const kompass::EntryPtr&, const irtools::Curve& level);
+    void judge (const kompass::EntryPtr&, const irtools::Curve& level, const Print* riff = nullptr);
+    void inParallel (size_t count, const std::function<void (size_t)>&);
     void merge();
 
     Job job;
     irtools::Curve wanted {};
     std::vector<irtools::Curve> smooth;                              // geglättete Kurven der Boxen
-    std::vector<Suggestion> pool;                                    // je Amp die besten Boxen
+    std::vector<Suggestion> pool, exact;                             // je Amp die besten Boxen; exact = mit dem Riff gehört
     mutable juce::CriticalSection lock;
     std::vector<Suggestion> best;
     // Die Suche soll das Spielen nicht stören: höchstens die halben Kerne, mit niedrigem Vorrang

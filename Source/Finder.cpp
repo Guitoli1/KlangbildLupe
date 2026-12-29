@@ -1,6 +1,7 @@
 #include "Finder.h"
 #include "NamSlot.h"
 #include "GainTrees.h"
+#include <set>
 
 namespace lupe
 {
@@ -85,107 +86,109 @@ bool Recording::readExcerpt (const juce::File& f, double start, double length, S
 }
 
 //==============================================================================
-bool Finder::play (const juce::File& amp, const std::vector<float>& phrase, irtools::Curve& level, const std::function<bool()>& stop)
+Print Finder::play (const juce::File& amp, const std::vector<float>& phrase, Instrument what, const std::function<bool()>& stop)
 {
     constexpr int block = 512;
     juce::String error;
     auto nam = NamSlot::load (amp, rate, block, error);
-    if (nam == nullptr) return false;
+    if (nam == nullptr) return {};
     std::vector<float> y (phrase.size());
     std::array<double, block> in, res;
     for (size_t p = 0; p < phrase.size(); p += block)
     {
-        if (stop && stop()) return false;
+        if (stop && stop()) return {};
         const int n = (int) juce::jmin ((size_t) block, phrase.size() - p);
         for (int i = 0; i < n; ++i) in[(size_t) i] = phrase[p + (size_t) i];
         nam->process (in.data(), res.data(), n);
         for (int i = 0; i < n; ++i) y[p + (size_t) i] = std::isfinite (res[(size_t) i]) ? (float) res[(size_t) i] : 0.0f;
     }
-    const auto p = makePrint (y.data(), (int) y.size());
-    level = p.level;
-    return p.ok;
+    return makePrint (y.data(), (int) y.size(), what);
 }
 
-static const std::array<float, irtools::numPoints>& toneWeight()     // Summe 1; an den Rändern halb gewichtet
+static const std::array<float, irtools::numPoints>& toneWeight (Instrument what)      // Summe 1; an den Rändern halb gewichtet
 {
-    static const auto w = []
+    static const auto make = [] (double lo, double lo2, double hi2, double hi)
     {
         std::array<float, irtools::numPoints> v {};
         float s = 0;
         for (int i = 0; i < irtools::numPoints; ++i)
         {
             const double f = irtools::pointFreq (i);
-            v[(size_t) i] = f < 80 || f > 9000 ? 0.0f : f < 120 || f > 6500 ? 0.5f : 1.0f;
+            v[(size_t) i] = f < lo || f > hi ? 0.0f : f < lo2 || f > hi2 ? 0.5f : 1.0f;
             s += v[(size_t) i];
         }
         for (float& x : v) x /= s;
         return v;
-    }();
-    return w;
+    };
+    static const auto g = make (80, 120, 6500, 9000), b = make (38, 55, 3500, 5000);
+    return what == bass ? b : g;
 }
 
-irtools::Curve Finder::comparable (const irtools::Curve& wanted, const irtools::Curve& have)
+irtools::Curve Finder::comparable (const irtools::Curve& wanted, const irtools::Curve& have, Instrument what, bool same)
 {
     const auto a = smoothed (wanted, 3), b = smoothed (have, 3);
-    const auto& w = toneWeight();
+    const auto& w = toneWeight (what);
     irtools::Curve d {};
     float m = 0;
     for (size_t i = 0; i < d.size(); ++i) { d[i] = a[i] - b[i]; m += w[i] * d[i]; }
     for (float& v : d) v -= m;
-    d = withoutNotes (d, toneOfSuggestion);
+    if (! same) d = withoutNotes (d, toneOfSuggestion, what);
     for (size_t i = 0; i < d.size(); ++i) d[i] += b[i];
     return d;
 }
 
-irtools::Curve Finder::missing (const irtools::Curve& wanted, const irtools::Curve& have)
+irtools::Curve Finder::missing (const irtools::Curve& wanted, const irtools::Curve& have, Instrument what, bool same)
 {
-    const auto a = comparable (wanted, have), b = smoothed (have, 3);
+    const auto a = comparable (wanted, have, what, same), b = smoothed (have, 3);
     irtools::Curve d {};
     for (int i = 0; i < irtools::numPoints; ++i)
     {
         const double f = irtools::pointFreq (i);
-        const float edge = (float) (juce::jlimit (0.0, 1.0, std::log2 (f / 45.0) / 0.8) * juce::jlimit (0.0, 1.0, std::log2 (15000.0 / f) / 0.8));
-        d[(size_t) i] = juce::jlimit (-14.0f, f > 7000 ? 4.0f : 9.0f, a[(size_t) i] - b[(size_t) i]) * edge;
+        const float edge = (float) (juce::jlimit (0.0, 1.0, std::log2 (f / (what == bass ? 25.0 : 45.0)) / 0.8) * juce::jlimit (0.0, 1.0, std::log2 (15000.0 / f) / 0.8));
+        // Mit denselben Tönen ist der Unterschied verlässlich, dann darf die Angleichung mehr
+        d[(size_t) i] = juce::jlimit (same ? -18.0f : -14.0f, f > 7000 ? (same ? 6.0f : 4.0f) : (same ? 14.0f : 9.0f), a[(size_t) i] - b[(size_t) i]) * edge;
     }
     return smoothed (d, 2);
 }
 
-float Finder::plainError (const irtools::Curve& wanted, const irtools::Curve& have)
+float Finder::plainError (const irtools::Curve& wanted, const irtools::Curve& have, Instrument what)
 {
-    const auto& w = toneWeight();
+    const auto& w = toneWeight (what);
     float m = 0, e = 0;
     for (size_t i = 0; i < w.size(); ++i) m += w[i] * (wanted[i] - have[i]);
     for (size_t i = 0; i < w.size(); ++i) { const float d = wanted[i] - have[i] - m; e += w[i] * d * d; }
     return std::sqrt (e);
 }
 
-float Finder::toneError (const irtools::Curve& wanted, const irtools::Curve& amp, const irtools::Curve& box)
+float Finder::toneError (const irtools::Curve& wanted, const irtools::Curve& amp, const irtools::Curve& box, Instrument what, bool same)
 {
-    static const auto share = [] { std::array<float, numPatterns> v {}; for (int p = 0; p < numPatterns; ++p) v[(size_t) p] = noteShare (p, toneOfStrangers); return v; }();
-    const auto& w = toneWeight();
+    using Shares = std::array<std::array<float, numPatterns>, 2>;
+    static const auto shares = [] { Shares v {}; for (int i = 0; i < 2; ++i) for (int p = 0; p < numPatterns; ++p) v[(size_t) i][(size_t) p] = noteShare (notePatterns ((Instrument) i), p, toneOfStrangers); return v; }();
+    const auto& share = shares[(size_t) what]; const auto& notes = notePatterns (what);
+    const auto& w = toneWeight (what);
     std::array<float, irtools::numPoints> d;
     float m = 0, e = 0;
     for (size_t i = 0; i < d.size(); ++i) { d[i] = wanted[i] - amp[i] - box[i]; m += w[i] * d[i]; }
     for (size_t i = 0; i < d.size(); ++i) { d[i] -= m; e += w[i] * d[i] * d[i]; }
-    for (int p = 0; p < numPatterns; ++p)
+    for (int p = 0; p < numPatterns && ! same; ++p)
     {
         float s = 0;
-        for (size_t i = 0; i < d.size(); ++i) s += patternProbe[p][i] * d[i];
+        for (size_t i = 0; i < d.size(); ++i) s += notes.probe[p][i] * d[i];
         e -= share[(size_t) p] * (2.0f - share[(size_t) p]) * s * s;
     }
     return std::sqrt (juce::jmax (0.0f, e));
 }
 
 //==============================================================================
-bool SoundCache::find (const juce::File& f, irtools::Curve& c)
+bool SoundCache::find (const juce::File& f, Instrument what, irtools::Curve& c)
 {
     const juce::ScopedLock sl (lock);
-    const auto it = items.find (kompass::Cache::key (f));
+    const auto it = items.find (key (f, what));
     if (it == items.end()) return false;
     c = it->second;
     return true;
 }
-void SoundCache::add (const juce::File& f, const irtools::Curve& c) { const juce::ScopedLock sl (lock); items[kompass::Cache::key (f)] = c; dirty = true; }
+void SoundCache::add (const juce::File& f, Instrument what, const irtools::Curve& c) { const juce::ScopedLock sl (lock); items[key (f, what)] = c; dirty = true; }
 void SoundCache::save()
 {
     const juce::ScopedLock sl (lock);
@@ -234,32 +237,39 @@ void Finder::start (Job j)
         if (near.size() >= 20) job.amps = std::move (near);
     }
     wanted = smoothed (job.print.shape(), 3);
-    pool.clear();
+    pool.clear(); exact.clear();
     { const juce::ScopedLock sl (lock); best.clear(); }
-    done = 0; total = (int) job.amps.size();
+    done = 0; numAmps = (int) job.amps.size(); total = (int) job.amps.size() + (job.riff.empty() ? 0 : juce::jmin (riffAmps, (int) job.amps.size()));
     version++;
     startThread (juce::Thread::Priority::low);
 }
 
-void Finder::judge (const kompass::EntryPtr& e, const irtools::Curve& level)
+void Finder::judge (const kompass::EntryPtr& e, const irtools::Curve& level, const Print* riff)
 {
+    const bool same = riff != nullptr;
     const auto amp = smoothed (level, 3);
-    const float gap = juce::jmax (0.0f, std::abs (e->m.gain - job.gain) - 5.0f) * 0.06f;
+    // Mit dem Riff lässt sich die Zerre an denselben Tönen vergleichen, das ist genauer als der Wert aus der Sammlung
+    const float off = same && ! job.gainByHand ? 0.5f * (std::abs (estimateGain (*riff, job.what) - job.estimated) + std::abs (e->m.gain - job.gain)) : std::abs (e->m.gain - job.gain);
+    const float gap = juce::jmax (0.0f, off - 5.0f) * 0.06f;
     std::vector<Suggestion> mine;
     Suggestion s;
     s.amp = e->file; s.ampName = e->name; s.gain = e->m.gain; s.level = level;
     s.ampInfo = juce::String (kompass::gainName (e->m.gain)) + (e->gear.isNotEmpty() ? juce::String::fromUTF8 (" · ") + e->gear : juce::String()) + (e->folder.isNotEmpty() ? juce::String::fromUTF8 (" · ") + e->folder : juce::String());
-    if (e->m.cab > 0.5f)
+    auto whole = [&] (bool direct)
     {
-        s.tone = toneError (wanted, amp, {});
+        s.box = juce::File(); s.boxName = {}; s.boxInfo = {}; s.boxCurve = {}; s.direct = direct;
+        s.tone = toneError (wanted, amp, {}, job.what, same);
         s.total = std::sqrt (s.tone * s.tone + gap * gap);
         mine.push_back (s);
-    }
+    };
+    if (e->m.cab > 0.5f) whole (false);
     else
     {
+        if (job.what == bass) whole (true);                          // Bass kommt oft ohne Box ins Pult
+        s.direct = false;
         std::vector<std::pair<float, const IrEntry*>> r;
         size_t k = 0;
-        for (auto& b : job.boxes) r.push_back ({ toneError (wanted, amp, smooth[k++]), b.get() });
+        for (auto& b : job.boxes) r.push_back ({ toneError (wanted, amp, smooth[k++], job.what, same), b.get() });
         const size_t n = juce::jmin ((size_t) 6, r.size());
         std::partial_sort (r.begin(), r.begin() + (std::ptrdiff_t) n, r.end(), [] (auto& a, auto& b) { return a.first < b.first; });
         for (size_t i = 0; i < n; ++i)
@@ -270,20 +280,22 @@ void Finder::judge (const kompass::EntryPtr& e, const irtools::Curve& level)
         }
     }
     const juce::ScopedLock sl (lock);
-    pool.insert (pool.end(), mine.begin(), mine.end());
+    auto& to = same ? exact : pool;
+    to.insert (to.end(), mine.begin(), mine.end());
     merge();
 }
 
 // Die besten Kombinationen, aber abwechslungsreich: jeder Amp höchstens zweimal, jede Box höchstens dreimal
 void Finder::merge()
 {
-    std::stable_sort (pool.begin(), pool.end(), [] (const Suggestion& a, const Suggestion& b) { return a.total < b.total; });
+    auto& from = exact.empty() ? pool : exact;
+    std::stable_sort (from.begin(), from.end(), [] (const Suggestion& a, const Suggestion& b) { return a.total < b.total; });
     std::vector<Suggestion> r;
     std::map<juce::String, int> amps, boxes;
-    for (auto& s : pool)
+    for (auto& s : from)
     {
         auto& a = amps[s.amp.getFullPathName()]; auto& b = boxes[s.box.getFullPathName()];
-        if (a >= (r.size() < 4 ? 1 : 2) || (s.box != juce::File() && b >= 3)) continue;
+        if (a >= (r.size() < 4 ? 1 : 2) || ((s.box != juce::File() || s.direct) && b >= 3)) continue;
         ++a; ++b;
         r.push_back (s);
         if ((int) r.size() >= maxResults) break;
@@ -296,7 +308,7 @@ std::vector<Suggestion> Finder::otherBoxes (const Suggestion& s, int count) cons
 {
     std::vector<Suggestion> r;
     const juce::ScopedLock sl (lock);
-    for (auto& p : pool) if (p.amp == s.amp && (int) r.size() < count) r.push_back (p);
+    for (auto& p : exact.empty() ? pool : exact) if (p.amp == s.amp && (int) r.size() < count) r.push_back (p);
     return r;
 }
 
@@ -306,42 +318,61 @@ void Finder::run()
     auto amps = job.amps;
     std::stable_sort (amps.begin(), amps.end(), [this] (const kompass::EntryPtr& a, const kompass::EntryPtr& b) { return std::abs (a->m.gain - job.gain) < std::abs (b->m.gain - job.gain); });
     const auto stopNow = [this] { return threadShouldExit(); };
-    const auto phrase = broadPhrase (phraseLevel);
+    const auto phrase = broadPhrase (phraseLevel, job.what);
     smooth.clear();
     for (auto& b : job.boxes) smooth.push_back (smoothed (b->curve, 3));
-    std::atomic<size_t> next { 0 };
     std::atomic<int> fresh { 0 };
-    std::atomic<int> working { 0 };
-    const auto work = [&]
+    inParallel (amps.size(), [&] (size_t i)
     {
-        for (;;)
+        irtools::Curve level;
+        bool ok = SoundCache::get().find (amps[i]->file, job.what, level);
+        if (! ok)
         {
-            const size_t i = next++;
-            if (i >= amps.size() || threadShouldExit()) break;
-            irtools::Curve level;
-            bool ok = SoundCache::get().find (amps[i]->file, level);
-            if (! ok)
-            {
-                ok = play (amps[i]->file, phrase, level, stopNow);
-                if (threadShouldExit()) break;
-                if (ok) { SoundCache::get().add (amps[i]->file, level); if (++fresh % 25 == 0) SoundCache::get().save(); }
-            }
-            if (ok) judge (amps[i], level);
-            ++done; version++;
+            const auto p = play (amps[i]->file, phrase, job.what, stopNow);
+            if (threadShouldExit()) return;
+            if (ok = p.ok; ok) { level = p.level; SoundCache::get().add (amps[i]->file, job.what, level); if (++fresh % 25 == 0) SoundCache::get().save(); }
         }
-        --working;
-    };
-    const int n = helpers.getNumThreads();
-    working = n;
-    for (int k = 0; k < n; ++k) helpers.addJob (work);
-    while (working.load() > 0) juce::Thread::sleep (10);
+        if (ok) judge (amps[i], level);
+    });
     SoundCache::get().save();
+
+    // Zweiter Durchgang: Die aussichtsreichsten Amps hören das nachgespielte Riff
+    if (! job.riff.empty() && ! threadShouldExit())
+    {
+        std::vector<kompass::EntryPtr> close;
+        {
+            const juce::ScopedLock sl (lock);
+            std::set<juce::String> seen;
+            for (auto& s : pool)
+                if ((int) close.size() < riffAmps && seen.insert (s.amp.getFullPathName()).second)
+                    for (auto& e : amps) if (e->file == s.amp) { close.push_back (e); break; }
+        }
+        total = (int) (amps.size() + close.size());
+        inParallel (close.size(), [&] (size_t i)
+        {
+            const auto p = play (close[i]->file, job.riff, job.what, stopNow);
+            if (p.ok && ! threadShouldExit()) judge (close[i], p.level, &p);
+        });
+    }
     version++;
 }
 
-//==============================================================================
-float estimateGain (const Print& p)
+void Finder::inParallel (size_t count, const std::function<void (size_t)>& what)
 {
-    return p.ok ? juce::jlimit (0.0f, 100.0f, askTrees (p.traits.data()) - 4.0f) : 50.0f;
+    std::atomic<size_t> next { 0 };
+    std::atomic<int> working { helpers.getNumThreads() };
+    for (int k = helpers.getNumThreads(); --k >= 0;)
+        helpers.addJob ([&]
+        {
+            for (size_t i; (i = next++) < count && ! threadShouldExit();) { what (i); ++done; version++; }
+            --working;
+        });
+    while (working.load() > 0) juce::Thread::sleep (10);
+}
+
+//==============================================================================
+float estimateGain (const Print& p, Instrument what)
+{
+    return p.ok ? juce::jlimit (0.0f, 100.0f, askTrees (p.traits.data(), what)) : 50.0f;
 }
 } // namespace lupe

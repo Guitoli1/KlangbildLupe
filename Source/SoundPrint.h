@@ -12,6 +12,7 @@ namespace lupe
 {
 constexpr double rate = 48000.0;
 constexpr int numTraits = 32;
+enum Instrument { guitar = 0, bass };
 
 struct Print
 {
@@ -30,9 +31,10 @@ inline float percentile (std::vector<float> v, double p)
     return v[k];
 }
 
-inline Print makePrint (const float* x, int len)                     // mono, 48 kHz
+inline Print makePrint (const float* x, int len, Instrument what = guitar)      // mono, 48 kHz
 {
     Print r;
+    const int first = what == bass ? 3 : 7;                          // darunter liegen nur Brummen und Trittschall
     constexpr int order = 12, N = 1 << order, hop = 1024;            // 85 ms, alle 21 ms
     if (len < N * 4) return r;
     static thread_local juce::dsp::FFT fft (order);
@@ -47,7 +49,7 @@ inline Print makePrint (const float* x, int len)                     // mono, 48
         for (int i = 0; i < N; ++i) d[(size_t) i] = x[t * hop + i] * win[(size_t) i];
         fft.performFrequencyOnlyForwardTransform (d.data(), true);
         double e = 0;
-        for (int i = 0; i <= N / 2; ++i) { const float p = d[(size_t) i] * d[(size_t) i] * (4.0f / (1.5f * (float) N * (float) N)) * 2.0f; spec[(size_t) t][(size_t) i] = p; if (i > 6) e += p; }
+        for (int i = 0; i <= N / 2; ++i) { const float p = d[(size_t) i] * d[(size_t) i] * (4.0f / (1.5f * (float) N * (float) N)) * 2.0f; spec[(size_t) t][(size_t) i] = p; if (i >= first) e += p; }
         total[(size_t) t] = (float) (10.0 * std::log10 (e + 1.0e-12));
     }
     // Pausen zählen nicht
@@ -61,7 +63,7 @@ inline Print makePrint (const float* x, int len)                     // mono, 48
     std::vector<double> mean ((size_t) N / 2 + 2, 0.0), sum ((size_t) N / 2 + 2, 0.0);
     double e = 0;
     for (int t : act) for (int i = 0; i <= N / 2; ++i) mean[(size_t) i] += spec[(size_t) t][(size_t) i] / (double) act.size();
-    for (int i = 0; i <= N / 2; ++i) { sum[(size_t) i + 1] = sum[(size_t) i] + mean[(size_t) i]; if (i > 6) e += mean[(size_t) i]; }
+    for (int i = 0; i <= N / 2; ++i) { sum[(size_t) i + 1] = sum[(size_t) i] + mean[(size_t) i]; if (i >= first) e += mean[(size_t) i]; }
     r.activeDb = (float) (10.0 * std::log10 (e + 1.0e-12));
     const double half = std::pow (2.0, 1.0 / 12.0), bin = rate / N;
     for (int i = 0; i < irtools::numPoints; ++i)
